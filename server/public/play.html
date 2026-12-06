@@ -458,6 +458,51 @@ function updateMission(v) {
   if (S.events.length + S.t * 0 !== lastLog) { $('log').innerHTML = S.events.slice().reverse().map(function (e) { return '<div' + (e.kind === 'warn' ? ' class="warn"' : '') + '>' + mmss(e.t) + ' ' + esc(e.text) + '</div>'; }).join(''); lastLog = S.events.length; }
 }
 
+/* ================= mission data export (for analysis with ChatGPT or a similar tool) ================= */
+function decisionText(r) {
+  if (r.status === 'confirmed') return 'Confirmed';
+  if (r.status === 'rejected') return r.recheck ? 'Re-check ordered' : r.verdict ? 'Dismissed' : 'Rejected';
+  if (r.status === 'expired') return r.expiredAt === 'operator' ? 'Expired at operator' : 'Expired at command';
+  if (r.status === 'filtered') return 'Dropped by detector threshold';
+  return r.status === 'assessed' ? 'Waiting at command' : 'Waiting at operator';
+}
+function exportRows(v, truth) {
+  return v.sim.reports.map(function (r) {
+    var o = { report_id: r.id, time: mmss(r.tArr), robot: C.ASSETS[r.asset].name, sensor: C.SENSORS[r.sensor].name, square: r.square, place: placeText(r.x, r.y),
+      x_m: Math.round(r.x * C.CELL_M), y_m: Math.round(r.y * C.CELL_M), confidence_pct: r.conf, saw: r.desc || '', moving: r.moving ? 'yes' : 'no', weather: C.WEATHER[r.wx || v.sim.weather].label,
+      operator_verdict: r.verdict ? (r.verdict === 'real' ? 'Real' : 'False') : '', operator_note: r.note || '', commander_decision: decisionText(r) };
+    if (truth) o.truth = truthOf(r);
+    return o;
+  });
+}
+function exportJSON(v, truth) {
+  var cfg = v.cfg, assets = {};
+  KINDS.forEach(function (k) { var a = cfg[k]; assets[C.ASSETS[k].name] = { primary_sensor: C.SENSORS[a.primary] ? C.SENSORS[a.primary].name : '', fallback_sensor: C.SENSORS[a.fallback] ? C.SENSORS[a.fallback].name : 'none', speed: a.speed || '', drone_altitude: k === 'drone' ? a.alt : undefined, start_area: C.ZONES[cfg.command.zones[k]].name }; });
+  return {
+    about: 'Patrol Unit Simulator, mission data from one group and one round. Synthetic training data: no real units, places or equipment.',
+    group: ME.group, round: v.round, exported_in_phase: v.phase, ground_truth_included: !!truth,
+    weather_at_start: C.WEATHER[v.spec.weather].label, mission_length_s: v.sim.length,
+    map: { size: '600 m (west to east) x 400 m (north to south)', squares: '100 m squares, columns A to F from west to east, rows 1 to 4 from north to south (A1 is the north-west corner)',
+      positions: 'x_m and y_m are metres from the north-west corner; y grows to the south', features: 'tree line, built-up block, ridge, marsh, farm, one east-west and one north-south road crossing at the base (recharge point)',
+      warning: 'The briefing map may be out of date. Map corrections below are the unit\'s own observations.' },
+    unit_settings: { robots: assets, detector_threshold_pct: cfg.operator.filter, report_expiry_s: cfg.operator.expiry, command_reports_only_above_pct: cfg.command.threshold, commander_decides_within_s: cfg.command.decideWithin || 40 },
+    field_guide: { confidence_pct: 'detector score shown as a percentage; not a probability that the contact is real', saw: 'what the sensor or detector reported', operator_verdict: 'operator judgement before passing it to command', commander_decision: 'what command did with it', truth: 'only after the debrief: Real, False, or Real, wrong place' },
+    reports: exportRows(v, truth),
+    mission_log: v.sim.events.map(function (e) { return { time: mmss(e.t), event: e.text }; }),
+    operator_report_to_commander: v.texts.op || '',
+    commander_directions: { drone: v.texts.dir.drone || '', ground_robot: v.texts.dir.ground || '', mast: v.texts.dir.mast || '' },
+    map_corrections: (v.corrections || []).map(function (m) { return { square: C.square(m.x, m.y), x_m: Math.round((m.x + 0.5) * C.CELL_M), y_m: Math.round((m.y + 0.5) * C.CELL_M), type: m.type }; }),
+    operator_workload_1_to_5: { mental_effort: v.workload[0], time_pressure: v.workload[1], frustration: v.workload[2] }
+  };
+}
+function csvCell(x) { x = String(x == null ? '' : x); return /[",\n]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; }
+function exportCSV(v, truth) { var rows = exportRows(v, truth); if (!rows.length) return 'no reports\n'; var keys = Object.keys(rows[0]); return keys.join(',') + '\n' + rows.map(function (r) { return keys.map(function (k) { return csvCell(r[k]); }).join(','); }).join('\n') + '\n'; }
+function download(name, text, type) { var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: type })); a.download = name; document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500); }
+function exportCard(truth) {
+  return '<div class="card"><h3>Mission data for analysis</h3><div class="note">For the final project: give these files to ChatGPT or a similar tool and ask it to build the unit\'s shared picture (what is out there, where, how sure). Then check its answer against the record' + (truth ? ' and the truth column' : '') + '. The data is synthetic, so it is safe to share.</div>' +
+    '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px"><button data-do="dlCsv">Reports (CSV)</button><button data-do="dlJson">Everything (JSON)</button></div></div>';
+}
+
 /* ================= gap & debrief ================= */
 var STATUS = { confirmed: 'Confirmed', rejected: 'Dismissed', expired: 'Expired', filtered: 'Hidden by filter', open: 'Open', assessed: 'At command' };
 function truthOf(r) { return !r.real ? 'False' : Math.hypot(r.x - r.tx, r.y - r.ty) <= 5 ? 'Real' : 'Real, wrong place'; }
@@ -475,7 +520,7 @@ function gapSide(v) {
       ((v.corrections || []).length ? '<table>' + v.corrections.map(function (m, i) { return '<tr><td>' + (i + 1) + '</td><td>' + C.square(m.x, m.y) + '</td><td>' + esc(m.type) + '</td><td><button data-do="delCorr" data-i="' + i + '">Remove</button></td></tr>'; }).join('') + '</table>' : '<div class="note">No markers yet.</div>') + '</div>';
   }
   if (/^operator/.test(role)) { var L = ['How hard did you have to think?', 'How rushed did you feel?', 'How frustrated were you?']; h += '<div class="card"><h3>Operator workload (1 low, 5 high)</h3>' + L.map(function (l, i) { return '<label class="row">' + l + ' <input type="range" min="1" max="5" value="' + v.workload[i] + '" data-work="' + i + '"> <b>' + v.workload[i] + '</b></label>'; }).join('') + '</div>'; }
-  return h + '<div class="card"><h3>Mission record</h3><div class="note">One line per report, in order of arrival. No ground truth.</div><div style="max-height:320px;overflow:auto">' + recordTable(v.sim.reports, false) + '</div></div>';
+  return h + exportCard(false) + '<div class="card"><h3>Mission record</h3><div class="note">One line per report, in order of arrival. No ground truth.</div><div style="max-height:320px;overflow:auto">' + recordTable(v.sim.reports, false) + '</div></div>';
 }
 function debriefSide(v) {
   var sc = v.score, P = sc.pts;
@@ -487,7 +532,7 @@ function debriefSide(v) {
     if (r.status === 'confirmed') { if (real) d.cOkReal++; else d.cOkFalse++; } else if (r.status === 'rejected' && r.verdict) { if (real) d.cDisReal++; else d.cDisFalse++; } else if (r.status === 'expired' && r.expiredAt === 'command') d.cExp++; });
   var thDrop = v.sim.reports.filter(function (r) { return r.status === 'filtered'; }), thReal = thDrop.filter(function (r) { return truthOf(r) === 'Real'; }).length;
   h += '<div class="card"><h3>Operators</h3><table><tr><td>Dropped by the detector threshold (' + v.cfg.operator.filter + '%)</td><td><b>' + thDrop.length + '</b>' + (thDrop.length ? ' · ' + thReal + ' of them real' : '') + '</td></tr><tr><td>Judged correctly</td><td><b>' + d.opOk + '</b></td></tr><tr><td>Judged wrongly</td><td><b>' + d.opBad + '</b></td></tr><tr><td>Expired before judging</td><td><b>' + d.opExp + '</b></td></tr></table></div>';
-  h += '<div class="card"><h3>Command</h3><table><tr><td>Confirmed, and real</td><td><b>' + d.cOkReal + '</b></td></tr><tr><td>Confirmed, but false or misplaced</td><td><b>' + d.cOkFalse + '</b></td></tr><tr><td>Dismissed, but real</td><td><b>' + d.cDisReal + '</b></td></tr><tr><td>Dismissed, and false</td><td><b>' + d.cDisFalse + '</b></td></tr><tr><td>Expired at command</td><td><b>' + d.cExp + '</b></td></tr></table><div style="margin-top:6px"><button data-do="review">Review every report with the truth</button></div></div>';
+  h += '<div class="card"><h3>Command</h3><table><tr><td>Confirmed, and real</td><td><b>' + d.cOkReal + '</b></td></tr><tr><td>Confirmed, but false or misplaced</td><td><b>' + d.cOkFalse + '</b></td></tr><tr><td>Dismissed, but real</td><td><b>' + d.cDisReal + '</b></td></tr><tr><td>Dismissed, and false</td><td><b>' + d.cDisFalse + '</b></td></tr><tr><td>Expired at command</td><td><b>' + d.cExp + '</b></td></tr></table><div style="margin-top:6px"><button data-do="review">Review every report with the truth</button></div></div>' + exportCard(true);
   h += '<div class="card"><h3>Operator workload</h3>Expired: <b>' + sc.workload.expired + '</b> · longest queue <b>' + sc.workload.maxQueue + '</b> · self-rating ' + v.workload.join(' / ') + '</div>';
   return h;
 }
@@ -602,6 +647,7 @@ document.addEventListener('click', function (e) {
   if (d === 'ready') act('ready', { value: !ST.ready });
   if (d === 'undo' || d === 'clear') { var cfg = clone(ST.cfg); if (d === 'undo') cfg[part].path.pop(); else cfg[part].path = []; cfg[part].route = 'custom'; ST.cfg = cfg; sendCfg(part, cfg[part]); UI.sideKey = ''; UI.force = true; render(); }
   if (d === 'delCorr') act('corr', { remove: +t.getAttribute('data-i') });
+  if (d === 'dlCsv' || d === 'dlJson') { var tr = ST.phase === 'debrief', base = 'patrol-' + (ME.group || 'group').replace(/[^a-z0-9]+/gi, '_') + '-round' + ST.round + (tr ? '-with-truth' : ''); if (d === 'dlCsv') download(base + '.csv', exportCSV(ST, tr), 'text/csv'); else download(base + '.json', JSON.stringify(exportJSON(ST, tr), null, 2), 'application/json'); return; }
   if (d === 'review') dialog('<h2>Every report, with the truth</h2><div class="note">Look at what the real ones had in common: the description, other sensors agreeing, the place.</div>' + recordTable(ST.sim.reports, true));
 });
 

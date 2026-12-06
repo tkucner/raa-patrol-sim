@@ -72,7 +72,7 @@ function toPhase(cl, phase) {
 /* ---------- views ---------- */
 function pubReport(r, truth) {
   const o = { id: r.id, asset: r.asset, sensor: r.sensor, x: +r.x.toFixed(2), y: +r.y.toFixed(2), square: r.square, conf: r.conf, desc: r.desc, look: r.look,
-              moving: r.moving, wx: r.wx, tArr: r.tArr, exp: r.exp, status: r.status, verdict: r.verdict, note: r.note, by: r.by, tAss: r.tAss, cmdExp: r.cmdExp, tDec: r.tDec, expiredAt: r.expiredAt };
+              moving: r.moving, wx: r.wx, tArr: r.tArr, exp: r.exp, status: r.status, verdict: r.verdict, note: r.note, by: r.by, tAss: r.tAss, cmdExp: r.cmdExp, tDec: r.tDec, expiredAt: r.expiredAt, recheck: !!r.recheck };
   if (truth) { o.real = r.real; o.tx = r.tx; o.ty = r.ty; }
   return o;
 }
@@ -88,7 +88,7 @@ function groupView(cl, g, role, full) {
     const recent = S.reports.filter(r => ['open', 'assessed', 'filtered', 'confirmed'].indexOf(r.status) < 0).slice(-12).map(r => r.id);
     reps = S.reports.filter(r => r.status === 'open' || r.status === 'assessed' || r.status === 'confirmed' || recent.indexOf(r.id) >= 0);
   } else reps = S.reports;
-  v.sim = { t: S.t, length: S.spec.length, done: S.done, weather: S.weather, commsDown: S.commsDown, events: S.events.slice(-40),
+  v.sim = { t: S.t, length: S.spec.length, done: S.done, weather: S.weather, commsDown: S.commsDown, events: full ? S.events : S.events.slice(-40),
             assets: KINDS.map(k => { const st = S.assets[k]; return { kind: k, x: st.x + (truth ? 0 : st.off[0]), y: st.y + (truth ? 0 : st.off[1]), alive: st.alive, gpsLost: st.gpsLost, charging: !!st.charging, goingHome: !!st.goingHome, battery: st.battery ? Math.round(st.battery) : 0, cap: st.cap || 0, trail: (st.trail || []).map(p => truth ? [p[0], p[1]] : [p[2], p[3]]) }; }),
             reports: reps.map(r => pubReport(r, truth)), map: mapString(S), nReports: S.reports.length, nFiltered: S.reports.filter(r => r.status === 'filtered').length, threshold: S.cfg.operator.filter };
   if (truth) { v.score = C.score(S); delete v.score.foundIds; v.found = C.score(S).foundIds; v.truth = truthList(S); }
