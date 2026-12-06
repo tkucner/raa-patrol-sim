@@ -234,10 +234,13 @@ function drawGrid() {
   for (var y = 0; y <= H; y += 10) { ctx.beginPath(); ctx.moveTo(0, y * PX); ctx.lineTo(W * PX, y * PX); ctx.stroke(); }
   ctx.font = 'bold 12px Arial'; ctx.fillStyle = 'rgba(0,0,0,.55)';
   for (var i = 0; i < 6; i++) for (var j = 0; j < 4; j++) ctx.fillText('ABCDEF'.charAt(i) + (j + 1), i * 10 * PX + 4, j * 10 * PX + 14);
-  ctx.strokeStyle = 'rgba(69,0,77,.85)'; ctx.lineWidth = 3; ctx.setLineDash([10, 6]);
+  ctx.strokeStyle = 'rgba(69,0,77,.4)'; ctx.lineWidth = 1.5; ctx.setLineDash([8, 8]);
   ctx.beginPath(); ctx.moveTo(30 * PX, 0); ctx.lineTo(30 * PX, H * PX); ctx.moveTo(0, 20 * PX); ctx.lineTo(W * PX, 20 * PX); ctx.stroke(); ctx.setLineDash([]);
   ctx.font = 'bold 20px Arial'; ctx.fillStyle = 'rgba(69,0,77,.85)';
-  C.ZONES.forEach(function (z) { ctx.fillText(z.name, (z.x1 - 3.5) * PX, (z.y1 - 0.6) * PX); });
+  /* zone names in each zone's outer corner, away from the roads along the zone boundaries */
+  C.ZONES.forEach(function (z) { var left = z.x0 === 0, top = z.y0 === 0; ctx.textAlign = left ? 'left' : 'right';
+    ctx.fillText(z.name, (left ? z.x0 + 0.4 : z.x1 + 0.6) * PX, (top ? z.y0 + 3.6 : z.y1 + 0.4) * PX); });
+  ctx.textAlign = 'left';
 }
 function dot(x, y, r, fill, stroke) { ctx.beginPath(); ctx.arc(x * PX, y * PX, r, 0, Math.PI * 2); ctx.fillStyle = fill; ctx.fill(); if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 2; ctx.stroke(); } }
 function drawUnitMap(v) {
