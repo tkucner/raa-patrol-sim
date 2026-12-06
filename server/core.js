@@ -57,6 +57,8 @@ var SENSORS = {
   lidar:    { name: 'Lidar',           cost: 5, range: 7,  posErr: 0.5, spur: 0.006, map: true,  los: true,  vendor: 4.4 },
   radar:    { name: 'Radar',           cost: 4, range: 12, posErr: 3.0, spur: 0.015, map: true,  los: true,  vendor: 3.6 },
   acoustic: { name: 'Acoustic',        cost: 1, range: 10, posErr: 4.0, spur: 0.020, map: false, los: false, vendor: 3.1 } };
+/* drone radar by altitude: blind radius below the beam (cells of 10 m) and echo strength factors */
+var RADAR_ALT = { low: { blind: 2.0, person: 1.1, vehicle: 1.1, clutter: 1.1 }, high: { blind: 1.8, person: 0.35, vehicle: 0.65, clutter: 0.6 } };
 var DET = { camera: { person: 0.55, vehicle: 0.65 }, thermal: { person: 0.65, vehicle: 0.6 }, lidar: { person: 0.5, vehicle: 0.7 },
             radar: { person: 0.2, vehicle: 0.55 }, acoustic: { person: 0.2, vehicle: 0.5 } };
 var CLUT = { heat:   { camera: 0.03, thermal: 0.6,  lidar: 0.03, radar: 0.03, acoustic: 0.02 },
@@ -395,22 +397,26 @@ function sense(S, st) {
   var obs = { air: st.kind === 'drone', high: high, mast: st.kind === 'mast', onRidge: !!st.onRidge };
   var R = SN.range * (high ? 1.3 : 1) * (st.kind === 'mast' ? 1.15 : 1), altQ = high ? 0.65 : 1, spdQ = st.kind === 'mast' ? 1.1 : SPEEDQ[a.speed];
   var rb = st.revisit ? 1.3 : 1, r = st.rng, cmd = S.cfg.command;
+  /* radar on the drone is a fixed 4D chip looking forward and down: nothing below its beam (about 30 m when low,
+     18 m when high), and from high up the echoes are weak (slant range), so a person is barely detectable */
+  var dRadar = s === 'radar' && st.kind === 'drone', rBlind = dRadar ? RADAR_ALT[high ? 'high' : 'low'].blind : 0;
   if (SN.map) {
     var x0 = Math.max(0, Math.floor(st.x - R)), x1 = Math.min(W - 1, Math.ceil(st.x + R)), y0 = Math.max(0, Math.floor(st.y - R)), y1 = Math.min(H - 1, Math.ceil(st.y + R));
     for (var y = y0; y <= y1; y++) for (var x = x0; x <= x1; x++) {
-      if (Math.hypot(x + 0.5 - st.x, y + 0.5 - st.y) > R) continue;
+      var dc = Math.hypot(x + 0.5 - st.x, y + 0.5 - st.y); if (dc > R || dc < rBlind) continue;
       var i = idx(x, y);
       if (losFactor(st.x, st.y, x + 0.5, y + 0.5, obs) <= 0) continue;
       S.lastSeen[i] = S.t; S.observed[i] = 1; S.obsBy[st.kind][i] = 1; var v = WORLD.truth[i]; if (v === T.BUILD || v === T.TREES) S.returned[i] = 1;
     }
   }
   CONTACTS.forEach(function (c) {
-    var p = contactPos(c, S.t), d = Math.hypot(p.x - st.x, p.y - st.y); if (d > R) { r(); r(); return; }
+    var p = contactPos(c, S.t), d = Math.hypot(p.x - st.x, p.y - st.y); if (d > R || d < rBlind) { r(); r(); return; }
     var f = SN.los ? losFactor(st.x, st.y, p.x, p.y, obs) : soundFactor(st.x, st.y, p.x, p.y);
     var base;
     if (c.real) { base = DET[s][c.kind]; if (s === 'acoustic' && c.kind === 'vehicle' && !engineOn(c, S.t)) base *= 0.15; if (s === 'radar' && p.moving) base = Math.min(0.95, base * 1.6); }
     else base = CLUT[c.kind][s];
-    var q = base * m * f * (1 - 0.5 * d / R) * altQ * spdQ * rb, roll = r(), n = gauss(r);
+    var radQ = dRadar ? RADAR_ALT[high ? 'high' : 'low'][c.real ? c.kind : 'clutter'] || 1 : 1;
+    var q = base * m * f * (1 - 0.5 * d / R) * altQ * spdQ * rb * radQ, roll = r(), n = gauss(r);
     if (f <= 0 || roll >= Math.min(0.9, q * 0.5)) return;
     var conf = c.real ? clamp(0.3 + 0.6 * q + 0.12 * n, 0.05, 0.99) : clamp(0.2 + 0.6 * q + 0.12 * n, 0.05, 0.95);
     var pe = SN.posErr * (high ? 1.5 : 1);
@@ -551,7 +557,7 @@ function runHeadless(cfg, spec, policy) {
 }
 function logHash(S) { return hashStr(JSON.stringify(S.reports.map(function (r) { return [r.id, r.asset, r.sensor, r.tArr, r.conf, r.src, r.status, Math.round(r.x * 100)]; })) + JSON.stringify(S.events)); }
 
-root.SimCore = { DET: DET, CLUT: CLUT, BASE: BASE, RECHARGE: RECHARGE, groundEndurance: groundEndurance, zonesCovered: zonesCovered, W: W, H: H, CELL_M: CELL_M, T: T, WORLD: WORLD, ZONES: ZONES, CONTACTS: CONTACTS, SENSORS: SENSORS, WEATHER: WEATHER, ASSETS: ASSETS, PRESETS: PRESETS,
+root.SimCore = { RADAR_ALT: RADAR_ALT, DET: DET, CLUT: CLUT, BASE: BASE, RECHARGE: RECHARGE, groundEndurance: groundEndurance, zonesCovered: zonesCovered, W: W, H: H, CELL_M: CELL_M, T: T, WORLD: WORLD, ZONES: ZONES, CONTACTS: CONTACTS, SENSORS: SENSORS, WEATHER: WEATHER, ASSETS: ASSETS, PRESETS: PRESETS,
   REVISIT: REVISIT, PAYLOAD: PAYLOAD, idx: idx, inb: inb, zoneOf: zoneOf, square: square, rating: rating, payloadOf: payloadOf, droneEndurance: droneEndurance,
   contactPos: contactPos, ROUTES: ROUTES, routeTemplate: routeTemplate, groundRoute: groundRoute, setThreshold: setThreshold, GSPEED: GSPEED, GDRAIN: GDRAIN, homeTime: homeTime, bfsRoad: bfsRoad, pathLength: pathLength, defaultPath: defaultPath, defaultConfig: defaultConfig,
   applyPreset: applyPreset, roundSpec: roundSpec, validate: validate, createSim: createSim, step: step, decide: decide, assess: assess, cqueue: cqueue, retask: retask, recheck: recheck, busyReason: busyReason, queue: queue, score: score,
