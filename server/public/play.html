@@ -341,6 +341,14 @@ function vendorTable(keys) {
   return '<table><tr><th>Sensor</th><th>Vendor</th>' + ws.map(function (w) { return '<th>' + esc(C.WEATHER[w].label) + '</th>'; }).join('') + '</tr>' +
     keys.filter(Boolean).map(function (k) { return '<tr><td>' + esc(C.SENSORS[k].name) + '</td><td>' + C.SENSORS[k].vendor.toFixed(1) + '/5</td>' + ws.map(function (w) { var r = C.rating(C.WEATHER[w].m[k]); return '<td style="background:' + (r === 'good' ? '#F6ECF5' : r === 'weak' ? '#FFDBC4' : '#45004D;color:#fff') + '">' + r + '</td>'; }).join('') + '</tr>'; }).join('') + '</table>';
 }
+/* what altitude does to each sensor the drone carries (matches DRONE_ALT in the core) */
+var ALT_NOTE = {
+  camera: { high: 'Camera: a person is only a few pixels from high up, so found less often.', low: 'Camera: sharp, but sees less ground and is blocked by buildings.' },
+  thermal: { high: 'Thermal: low resolution, so from high up a person is a small warm blob; warm roofs give more false alarms.', low: 'Thermal: people show clearly as warm shapes, but it sees less ground.' },
+  lidar: { high: 'Lidar: points thin out with distance, so a person gets only a few points from high up.', low: 'Lidar: dense points and clear shapes, but over a small area.' },
+  radar: { high: 'Radar: a fixed chip looking down; from high up the echoes are weak, a person is barely detected. Blind within about 18 m.', low: 'Radar: a fixed chip looking forward and down; stronger echoes, but blind within about 20 m below and in front.' },
+  acoustic: { high: 'Acoustic: the drone\'s own rotor noise drowns out footsteps and voices at any height.', low: 'Acoustic: the drone\'s own rotor noise drowns out footsteps and voices at any height.' } };
+function altNotes(a) { var s = [a.primary, a.fallback].filter(function (x, i, A) { return x && ALT_NOTE[x] && A.indexOf(x) === i; }); return s.length ? '<div class="note">' + s.map(function (x) { return esc(ALT_NOTE[x][a.alt === 'high' ? 'high' : 'low']); }).join('<br>') + '</div>' : ''; }
 function assetPanel(cfg, k) {
   var a = cfg[k], ed = canEdit(k), dis = (!ed || locked()) ? ' disabled' : '', dr = ed ? '' : ' disabled', pay = C.payloadOf(a), z = cfg.command.zones[k];
   var h = '<div class="card"><h3>' + C.ASSETS[k].name + ' <span class="pill">suggested area ' + C.ZONES[z].name + '</span>' + (ed ? '' : ' <span class="note">(view only)</span>') + '</h3>';
@@ -353,7 +361,7 @@ function assetPanel(cfg, k) {
     h += '<label class="row">Speed <select data-part="' + k + '" data-f="speed"' + dis + '>' + opt([['slow', 'Slow (sees more)'], ['normal', 'Normal'], ['fast', 'Fast (covers more)']], a.speed) + '</select></label>';
     h += '<label class="row">On detection <select data-part="' + k + '" data-f="onDet"' + dis + '>' + opt([['carry', 'Carry on'], ['once', 'Revisit once'], ['three', 'Revisit three times'], ['orbit', 'Abandon pattern and orbit']], a.onDet) + '</select></label>';
     if (k === 'drone') h += '<label class="row">Altitude <select data-part="' + k + '" data-f="alt"' + dis + '>' + opt([['low', 'Low (sharper, blocked by buildings)'], ['high', 'High (sees over, less sharp)']], a.alt) + '</select></label>' +
-      (a.primary === 'radar' || a.fallback === 'radar' ? '<div class="note">Radar on the drone is a fixed chip looking forward and down. ' + (a.alt === 'high' ? 'From high up the echoes are weak: a person is barely detected, a vehicle less often. Blind within about 18 m.' : 'Low: stronger echoes, but blind within about 20 m below and in front of the drone.') + '</div>' : '');
+      altNotes(a);
     h += '<label class="row">If position is lost <select data-part="' + k + '" data-f="lostRule"' + dis + '>' + opt([['carry', 'Carry on and guess'], ['stop', 'Stop where it is'], ['return', 'Go back to start']], a.lostRule || 'carry') + '</select></label>';
     var GR = k === 'ground' ? C.groundRoute(C.WORLD.brief, a.path || []) : null, L = GR ? GR.len : C.pathLength(a.path || [], true), lap = (GR ? GR.tlen : L) / C.ASSETS[k].speeds[a.speed];
     h += '<div>Patrol path: <b>' + (a.path || []).length + '</b> points · ' + Math.round(L * C.CELL_M) + ' m · lap ' + Math.round(lap) + ' s</div>';
