@@ -23,6 +23,12 @@ main{display:flex;gap:12px;padding:12px;align-items:flex-start}
 #map{width:100%;height:auto;border:1px solid var(--line);border-radius:6px;display:block;touch-action:none}
 #side{flex:0 0 460px;max-width:460px}
 body.big #side{flex-basis:540px;max-width:540px}
+/* per-role layouts: asset leads get the big map, operators the big sensor view, the commander a 50/50 split */
+body.lay-asset #side{flex-basis:360px;max-width:360px}
+body.big.lay-asset #side{flex-basis:440px;max-width:440px}
+body.lay-op #side{flex-basis:55%;max-width:none}
+body.lay-cmd #mapWrap{flex:0 0 calc(50% - 6px)}
+body.lay-cmd #side{flex:0 0 calc(50% - 6px);max-width:none}
 .card{background:var(--light);border-radius:8px;padding:10px 12px;margin-bottom:10px}
 .card h3{margin:0 0 6px;color:var(--plum);font-size:1.05em}
 .tabs{display:flex;gap:4px;flex-wrap:wrap;margin-bottom:8px}
@@ -405,7 +411,7 @@ function setupSide(v) {
 function missionSkeleton(v) {
   var role = ME.role, h = '<div class="card mbar"><div><div class="clock" id="mClock"></div><div class="note" id="mWx"></div></div><div class="note" id="mRun"></div></div>';
   h += '<div class="kpis"><div class="kpi"><b id="k1">0</b><span id="k1l"></span></div><div class="kpi"><b id="k2">0</b><span id="k2l"></span></div><div class="kpi"><b id="k3">0</b>confirmed</div></div>';
-  h += '<div class="card"><h3>Sensor view</h3><canvas id="sv" width="420" height="190" style="width:100%;border-radius:6px;display:block"></canvas><div class="note" id="svCap"></div></div>';
+  h += '<div class="card"><h3>Sensor view</h3><canvas id="sv" width="' + (/^operator/.test(role) ? 840 : 420) + '" height="' + (/^operator/.test(role) ? 380 : 190) + '" style="width:100%;border-radius:6px;display:block"></canvas><div class="note" id="svCap"></div></div>';
   if (/^operator/.test(role)) h += '<div class="card">' + thSlider(v.sim ? v.sim.threshold : v.cfg.operator.filter) + '<div class="note" id="thDropped"></div></div>';
   if (/^operator/.test(role)) h += '<div class="card"><h3>Your queue <span class="note" id="qAssets"></span></h3><div id="queue"></div><div class="note" id="qMore"></div></div>';
   else if (role === 'commander') h += '<div class="card"><h3>From the operators</h3><div id="queue"></div><div class="note" id="qMore"></div></div>';
@@ -561,6 +567,8 @@ function facSide() {
 /* ================= render ================= */
 function render() {
   var v = view(), fac = ME.role === 'facilitator';
+  var lay = fac ? '' : /^operator/.test(ME.role) ? 'lay-op' : ME.role === 'commander' ? 'lay-cmd' : 'lay-asset';
+  ['lay-op', 'lay-cmd', 'lay-asset'].forEach(function (c) { document.body.classList.toggle(c, c === lay); });
   var phase = fac ? FAC.phase : ST.phase;
   $('who').innerHTML = fac ? 'Facilitator · class <b>' + esc(FAC.code) + '</b>' : esc(ME.group) + ' · <b>' + esc(ROLE_NAMES[ME.role]) + '</b> · class ' + esc(ME.code);
   $('phases').innerHTML = PHASES.map(function (p) { return '<span class="phase' + (p[0] === phase ? ' on' : '') + '">' + p[1] + '</span>'; }).join('');
