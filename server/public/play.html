@@ -199,7 +199,7 @@ function poll() {
 /* ================= helpers ================= */
 function view() { return ME.role === 'facilitator' ? (FAC && FAC.watch) : ST; }
 function canEdit(part) { return ME.role === 'facilitator' || ME.role === 'commander' || ME.role === part || (part === 'operator' && /^operator/.test(ME.role)); }
-function locked() { var v = view(); return v && v.round === 1; }
+function locked() { var v = view(); return !!(v && v.round === 1 && v.lockR1); }
 function opt(list, val) { return list.map(function (o) { return '<option value="' + esc(o[0]) + '"' + (String(o[0]) === String(val) ? ' selected' : '') + '>' + esc(o[1]) + '</option>'; }).join(''); }
 function clone(o) { return JSON.parse(JSON.stringify(o)); }
 var TERR = ['open ground', 'in the built-up area', 'in the trees', 'on the ridge', 'on the road', 'in the marsh', 'in water'];
@@ -251,13 +251,18 @@ function drawPaths(cfg) {
     var a = cfg[k]; ctx.strokeStyle = ACOL[k]; ctx.fillStyle = ACOL[k]; ctx.lineWidth = k === UI.tab ? 4 : 2.5;
     if (k === 'mast') { if (a.pos) { ctx.fillRect(a.pos[0] * PX - 2, a.pos[1] * PX - 2, PX + 4, PX + 4); ctx.fillStyle = '#fff'; ctx.font = 'bold 12px Arial'; ctx.fillText('M', a.pos[0] * PX + 3, a.pos[1] * PX + 12); } return; }
     var p = a.path || []; if (!p.length) return;
-    var pts = k === 'ground' ? C.groundRoute(C.WORLD.brief, p).cells : p.concat([p[0]]);
+    var gr = k === 'ground' ? C.groundRoute(C.WORLD.brief, p) : null, pts = gr ? gr.pts.concat(gr.loop ? [gr.pts[0]] : []).map(function (q) { return [q[0] - 0.5, q[1] - 0.5]; }) : p.concat([p[0]]);
     ctx.beginPath(); pts.forEach(function (q, i) { var X = (q[0] + 0.5) * PX, Y = (q[1] + 0.5) * PX; if (i) ctx.lineTo(X, Y); else ctx.moveTo(X, Y); }); ctx.stroke();
     p.forEach(function (q, i) { dot(q[0] + 0.5, q[1] + 0.5, 7, ACOL[k], '#fff'); ctx.fillStyle = '#fff'; ctx.font = 'bold 10px Arial'; ctx.fillText(String(i + 1), (q[0] + 0.5) * PX - 3, (q[1] + 0.5) * PX + 4); });
   });
 }
+function drawTrail(pts, col, w) {
+  for (var i = 1; i < pts.length; i++) { ctx.globalAlpha = 0.1 + 0.8 * i / pts.length; ctx.strokeStyle = col; ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(pts[i - 1][0] * PX, pts[i - 1][1] * PX); ctx.lineTo(pts[i][0] * PX, pts[i][1] * PX); ctx.stroke(); }
+  ctx.globalAlpha = 1;
+}
 function drawAssets(v) {
   if (!v || !v.sim) return;
+  ctx.save(); ctx.lineCap = 'round'; v.sim.assets.forEach(function (st) { if (st.trail && st.trail.length > 1) drawTrail(st.trail.concat([[st.x, st.y]]), ACOL[st.kind], 4); }); ctx.restore();
   v.sim.assets.forEach(function (st) {
     var k = st.kind, x = st.x, y = st.y, gone = !st.alive || st.charging;
     ctx.save(); ctx.globalAlpha = gone ? 0.35 : 1;
@@ -280,7 +285,10 @@ function drawPicture(v) {
 function drawTruth(v) {
   if (!v || !v.truth) return;
   C.WORLD.errors.forEach(function (e) { ctx.strokeStyle = '#B3261E'; ctx.lineWidth = 3; ctx.setLineDash([6, 4]); ctx.strokeRect(e.x * PX - 4, e.y * PX - 4, e.w * PX + 8, e.h * PX + 8); ctx.setLineDash([]); ctx.fillStyle = '#B3261E'; ctx.font = 'bold 12px Arial'; ctx.fillText(e.label, e.x * PX, (e.y + e.h) * PX + 16); });
-  var found = v.found || [];
+  var found = v.found || [], now = v.sim ? v.sim.t : 0;
+  ctx.save(); ctx.lineCap = 'round'; ctx.setLineDash([2, 5]);
+  v.truth.forEach(function (c) { var def = C.CONTACTS.filter(function (d) { return d.id === c.id; })[0]; if (!def || !def.speed) return; var pts = []; for (var t = Math.max(0, now - 60); t <= now; t += 1) { var p = C.contactPos(def, t); pts.push([p.x, p.y]); } drawTrail(pts, c.real ? '#B3261E' : '#D99216', 3); });
+  ctx.restore();
   v.truth.forEach(function (c) {
     var f = found.indexOf(c.id) >= 0;
     if (c.real) dot(c.x, c.y, 10, v.found ? (f ? '#1B6E20' : '#B3261E') : '#B3261E', '#fff'); else { ctx.fillStyle = '#D99216'; ctx.fillRect(c.x * PX - 8, c.y * PX - 8, 16, 16); }
@@ -336,11 +344,13 @@ function assetPanel(cfg, k) {
     h += '<label class="row">On detection <select data-part="' + k + '" data-f="onDet"' + dis + '>' + opt([['carry', 'Carry on'], ['once', 'Revisit once'], ['three', 'Revisit three times'], ['orbit', 'Abandon pattern and orbit']], a.onDet) + '</select></label>';
     if (k === 'drone') h += '<label class="row">Altitude <select data-part="' + k + '" data-f="alt"' + dis + '>' + opt([['low', 'Low (sharper, blocked by buildings)'], ['high', 'High (sees over, less sharp)']], a.alt) + '</select></label>';
     h += '<label class="row">If position is lost <select data-part="' + k + '" data-f="lostRule"' + dis + '>' + opt([['carry', 'Carry on and guess'], ['stop', 'Stop where it is'], ['return', 'Go back to start']], a.lostRule || 'carry') + '</select></label>';
-    var L = k === 'ground' ? Math.max(0, C.groundRoute(C.WORLD.brief, a.path || []).cells.length - 1) : C.pathLength(a.path || [], true), lap = L / C.ASSETS[k].speeds[a.speed];
+    var GR = k === 'ground' ? C.groundRoute(C.WORLD.brief, a.path || []) : null, L = GR ? GR.len : C.pathLength(a.path || [], true), lap = (GR ? GR.tlen : L) / C.ASSETS[k].speeds[a.speed];
     h += '<div>Patrol path: <b>' + (a.path || []).length + '</b> points · ' + Math.round(L * C.CELL_M) + ' m · lap ' + Math.round(lap) + ' s</div>';
+    if (GR && GR.len) { var offPct = Math.round(GR.off / GR.len * 100); h += '<div>Off-road: <b>' + offPct + '%</b> of the route' + (offPct ? ' · <span class="warn">slower and drains the battery faster</span>' : ' (all on roads)') + '</div>'; }
     var en = k === 'drone' ? C.droneEndurance(a) : C.groundEndurance(a), len = view().spec.length;
-    h += '<div>Battery: <b>' + en + ' s</b> of ' + (k === 'drone' ? 'flight' : 'driving') + ', then back to base and ' + C.RECHARGE + ' s to recharge.</div><div class="bar' + (en < len ? ' red' : '') + '"><i style="width:' + Math.min(100, en / len * 100) + '%"></i></div>' + (en < len ? '<div class="note">It will recharge during the ' + len + ' s mission. Heavier sensors, speed' + (k === 'drone' ? ' and flying high' : '') + ' drain it faster. Far routes cost more travel to base.</div>' : '');
-    if (k === 'ground' && C.groundRoute(C.WORLD.brief, a.path || []).blocked) h += '<div class="warn">No road connects these points on the briefing map.</div>';
+    if (GR && GR.blen) en = Math.round(en * GR.tlen / GR.blen);
+    h += '<div>Battery: <b>' + en + ' s</b> of ' + (k === 'drone' ? 'flight' : 'driving') + ', then back to base and ' + C.RECHARGE + ' s to recharge.</div><div class="bar' + (en < len ? ' red' : '') + '"><i style="width:' + Math.min(100, en / len * 100) + '%"></i></div>' + (en < len ? '<div class="note">It will recharge during the ' + len + ' s mission. Heavier sensors, speed' + (k === 'drone' ? ' and flying high' : ' and driving off-road') + ' drain it faster. Far routes cost more travel to base.</div>' : '');
+    if (GR && GR.blocked) h += '<div class="warn">The route runs into a building or water at ' + C.square(GR.blockedAt[0], GR.blockedAt[1]) + '. The robot will turn back there.</div>';
     if (ed) h += '<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap"><button data-do="undo" data-part="' + k + '">Remove last point</button><button data-do="clear" data-part="' + k + '">Clear path</button></div><div class="note">Pick a route, or draw your own: click the map to add a point, drag a point to move it, click a point to remove it.</div>';
   } else {
     h += '<label class="row"><b>Position</b> <select data-part="mast" data-f="route"' + dr + '>' + opt(C.ROUTES.mast.concat([['custom', 'Custom (clicked on the map)']]), a.route || 'custom') + '</select></label>';
@@ -378,7 +388,7 @@ function commandPanel(cfg) {
 function setupSide(v) {
   if (!UI.tab) UI.tab = ME.role === 'commander' ? 'command' : /^operator/.test(ME.role) ? 'operator' : ME.role;
   var tabs = [['drone', 'Drone'], ['ground', 'Ground robot'], ['mast', 'Mast'], ['operator', 'Operators'], ['command', 'Command']];
-  var h = '<div class="card"><b>Setup, round ' + v.round + '.</b> ' + (v.round === 1 ? 'Presets and patrol routes only. Everything else unlocks in Round 2. ' : '') + 'Weather at the start: <b>' + esc(C.WEATHER[v.spec.weather].label) + '</b>.' +
+  var h = '<div class="card"><b>Setup, round ' + v.round + '.</b> ' + (locked() ? 'Presets and patrol routes only. Everything else unlocks in Round 2. ' : '') + 'Weather at the start: <b>' + esc(C.WEATHER[v.spec.weather].label) + '</b>.' +
     (v.spec.injects.length ? ' <span class="note">Expect disruptions during the mission.</span>' : '') + '<div class="note" style="margin-top:4px">Connected: ' + (v.active.map(function (r) { return ROLE_NAMES[r]; }).join(', ') || 'nobody') + '</div></div>';
   h += '<div class="tabs">' + tabs.map(function (t) { return '<button class="tab' + (UI.tab === t[0] ? ' on' : '') + '" data-tab="' + t[0] + '">' + t[1] + '</button>'; }).join('') + '</div>';
   h += UI.tab === 'operator' ? operatorPanel(v.cfg) : UI.tab === 'command' ? commandPanel(v.cfg) : assetPanel(v.cfg, UI.tab);
@@ -482,6 +492,7 @@ function debriefSide(v) {
 function facSide() {
   var f = FAC, h = '<div class="card"><h3>Class code</h3><div class="big-code">' + esc(f.code) + '</div><div class="note">Participants open this page, enter the code, their group name and their role.</div></div>';
   h += '<div class="card"><h3>Round and phase</h3><label class="row">Round <select id="fRound"' + (f.phase !== 'setup' ? ' disabled' : '') + '>' + opt([[1, 'Round 1 (presets, clear day)'], [2, 'Round 2 (night, disruptions)'], [3, 'Round 3 (wargame, rain then dust)']], f.round) + '</select></label>' +
+    '<label class="row"><span>Lock Round 1 to presets and routes</span><input type="checkbox" id="fLock"' + (f.lockR1 ? ' checked' : '') + '></label>' +
     '<div class="tabs">' + PHASES.map(function (p) { return '<button class="tab' + (f.phase === p[0] ? ' on' : '') + '" data-phase="' + p[0] + '">' + p[1] + '</button>'; }).join('') + '</div>' +
     (f.phase === 'mission' ? '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button class="primary" data-do="run">' + (f.running ? 'Pause all' : 'Start all') + '</button><span class="seg">' + [1, 2, 4].map(function (s) { return '<button data-speed="' + s + '" class="' + (f.speed === s ? 'on' : '') + '">' + s + '×</button>'; }).join('') + '</span></div>' : '') +
     '<div class="note" style="margin-top:6px">Moving to Mission builds every group\'s unit from its current settings. Debrief reveals the truth to the groups.</div></div>';
@@ -534,6 +545,7 @@ document.addEventListener('change', function (e) {
   if (t.id === 'pvLook') { UI.pvLook = t.value; drawPreviews(); return; }
   if (t.id === 'pvWx') { UI.pvWx = t.value; drawPreviews(); return; }
   if (t.id === 'corrType') { UI.corrType = t.value; return; }
+  if (t.id === 'fLock') { act('lock', { value: t.checked }); return; }
   if (t.id === 'fRound') { act('round', { value: +t.value }); return; }
   if (t.id === 'fLen') { act('ov', { value: { seed: FAC.ov.seed, length: +t.value, weather: FAC.ov.weather } }); return; }
   if (t.id === 'fTruth') { UI.truth = t.checked; if (!UI.truth) UI.mapMode = 'briefing'; pollNow(); return; }
@@ -591,7 +603,7 @@ function placePoint(cfg, k, x, y, quiet) {
   var zname = C.ZONES[cfg.command.zones[k]].name; function no(t) { if (!quiet) msg(t, true); return null; }
   if (!C.inb(x, y)) return null;
   if (k === 'mast') { var v = C.WORLD.brief[C.idx(x, y)]; if (v === T.BUILD || v === T.WATER) return no('The mast cannot stand on a building or water.'); return [x, y]; }
-  if (k === 'ground') { var best = null, bd = 1e9; for (var yy = 0; yy < H; yy++) for (var xx = 0; xx < W; xx++) if (C.WORLD.brief[C.idx(xx, yy)] === T.ROAD) { var d = Math.hypot(xx - x, yy - y); if (d < bd) { bd = d; best = [xx, yy]; } } if (!best || bd > 8) return no('The ground robot can only drive on roads. Click nearer a road.'); return best; }
+  if (k === 'ground') { var gv = C.WORLD.brief[C.idx(x, y)]; if (gv === T.BUILD || gv === T.WATER) return no('The ground robot cannot drive into buildings or water.'); return [x, y]; }
   return [x, y];
 }
 var drag = null;

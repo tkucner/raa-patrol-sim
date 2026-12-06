@@ -142,16 +142,60 @@ function bfsRoad(grid, a, b) {
   if (!seen[goal]) return null;
   var out = [], k = goal; while (k !== -1) { out.push([k % W, (k / W) | 0]); k = prev[k]; } return out.reverse();
 }
+/* ground robot terrain: speed factor and battery drain per terrain type; 0 = cannot drive there
+   order: OPEN, BUILD, TREES, RIDGE, ROAD, MARSH, WATER */
+var GSPEED = [0.6, 0, 0.4, 0.5, 1, 0.35, 0];
+var GDRAIN = [1.4, 1, 1.8, 1.6, 1, 2.0, 1];
+function gTerr(grid, x, y) { return grid[idx(clamp(Math.floor(x), 0, W - 1), clamp(Math.floor(y), 0, H - 1))]; }
+/* ground route: straight legs between the points, closed into a loop like the drone's.
+   Stops at the first building or water cell (blocked: the robot turns back there).
+   len = distance (cells), tlen = lap time at speed 1 with terrain, blen = battery per lap at speed 1, off = off-road distance */
 function groundRoute(grid, wps) {
-  if (!wps || wps.length < 2) return { cells: wps && wps.length ? [wps[0]] : [], blocked: false, loop: false };
-  var cells = [], loopPts = wps.concat([wps[0]]), blocked = false, blockedAt = null;
-  for (var i = 0; i < loopPts.length - 1; i++) {
-    var seg = bfsRoad(grid, loopPts[i], loopPts[i + 1]);
-    if (!seg) { blocked = true; blockedAt = loopPts[i + 1]; break; }
-    if (cells.length) seg.shift(); cells = cells.concat(seg);
+  var res = { pts: [], cells: [], blocked: false, blockedAt: null, loop: false, len: 0, tlen: 0, blen: 0, off: 0 };
+  if (!wps || !wps.length) return res;
+  var P = wps.map(function (p) { return [p[0] + 0.5, p[1] + 0.5]; }), lastKey = wps[0][0] + ',' + wps[0][1];
+  res.pts.push(P[0]); res.cells.push([wps[0][0], wps[0][1]]);
+  if (P.length < 2) return res;
+  var legs = P.concat([P[0]]);
+  for (var i = 0; i < legs.length - 1; i++) {
+    var a = legs[i], b = legs[i + 1], d = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.max(1, Math.ceil(d / 0.25)), prev = a, s = d / n;
+    for (var j = 1; j <= n; j++) {
+      var x = a[0] + (b[0] - a[0]) * j / n, y = a[1] + (b[1] - a[1]) * j / n, t = gTerr(grid, x, y);
+      if (!GSPEED[t]) { res.blocked = true; res.blockedAt = [Math.floor(x), Math.floor(y)]; if (prev !== a) res.pts.push(prev); return res; }
+      res.len += s; res.tlen += s / GSPEED[t]; res.blen += s / GSPEED[t] * GDRAIN[t]; if (t !== T.ROAD) res.off += s;
+      var cx = Math.floor(x), cy = Math.floor(y), key = cx + ',' + cy; if (key !== lastKey) { res.cells.push([cx, cy]); lastKey = key; }
+      prev = [x, y];
+    }
+    res.pts.push(b);
   }
-  return { cells: cells, blocked: blocked, blockedAt: blockedAt, loop: !blocked };
+  res.pts.pop(); res.loop = true;
+  return res;
 }
+/* road presets: two road cells, joined along the road (corner at the junction if needed), driven out and back */
+function roadAll(a, b) { var n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) * 2)); for (var j = 0; j <= n; j++) if (WORLD.brief[idx(Math.round(a[0] + (b[0] - a[0]) * j / n), Math.round(a[1] + (b[1] - a[1]) * j / n))] !== T.ROAD) return false; return true; }
+function roadShuttle(p) {
+  if (p.length !== 2 || roadAll(p[0], p[1])) return p;
+  var c = [[p[0][0], p[1][1]], [p[1][0], p[0][1]]].filter(function (k) { return roadAll(p[0], k) && roadAll(k, p[1]); })[0];
+  return c ? [p[0], c, p[1], c] : p;
+}
+/* time to base over the true terrain for the ground robot (Dijkstra, 8-connected), computed once */
+var HOME = (function () {
+  var N = W * H, g = WORLD.truth, cost = new Float64Array(N).fill(Infinity), next = new Int32Array(N).fill(-1), done = new Uint8Array(N);
+  cost[idx(BASE_CELL[0], BASE_CELL[1])] = 0;
+  for (;;) {
+    var u = -1, best = Infinity; for (var i = 0; i < N; i++) if (!done[i] && cost[i] < best) { best = cost[i]; u = i; }
+    if (u < 0) break; done[u] = 1; var ux = u % W, uy = (u / W) | 0;
+    for (var dy = -1; dy <= 1; dy++) for (var dx = -1; dx <= 1; dx++) {
+      if (!dx && !dy) continue; var nx = ux + dx, ny = uy + dy; if (!inb(nx, ny)) continue; var v = idx(nx, ny);
+      if (done[v] || !GSPEED[g[v]]) continue;
+      if (dx && dy && (!GSPEED[g[idx(ux + dx, uy)]] || !GSPEED[g[idx(ux, uy + dy)]])) continue;
+      var c = cost[u] + Math.hypot(dx, dy) * 0.5 * (1 / GSPEED[g[u]] + 1 / GSPEED[g[v]]); if (c < cost[v]) { cost[v] = c; next[v] = u; }
+    }
+  }
+  return { cost: cost, next: next };
+})();
+function homeTime(x, y) { return HOME.cost[idx(clamp(Math.floor(x), 0, W - 1), clamp(Math.floor(y), 0, H - 1))]; }
+function homePath(x, y) { var k = idx(clamp(Math.floor(x), 0, W - 1), clamp(Math.floor(y), 0, H - 1)), out = []; if (!isFinite(HOME.cost[k])) return null; while (k !== -1) { out.push([k % W + 0.5, ((k / W) | 0) + 0.5]); k = HOME.next[k]; } return out; }
 function pathLength(pts, closed) { var L = 0; for (var i = 0; i < pts.length - 1; i++) L += Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]); if (closed && pts.length > 1) L += Math.hypot(pts[0][0] - pts[pts.length - 1][0], pts[0][1] - pts[pts.length - 1][1]); return L; }
 
 function zoneCenterCell(z, kind, grid) {
@@ -201,9 +245,9 @@ function routeTemplate(kind, z, name) {
     return [zoneCenterCell(z, 'mast', WORLD.brief)];
   }
   var lp = defaultPath('ground', z);
-  if (name === 'short') { var rt = bfsRoad(WORLD.brief, lp[0], lp[1]); if (rt && rt.length > 2) return [lp[0], rt[rt.length / 2 | 0]]; }
-  if (name === 'junction') { var j = nearestValid(z, 29.5, 18.5, 'ground'); var far = Math.hypot(lp[0][0] - j[0], lp[0][1] - j[1]) > Math.hypot(lp[1][0] - j[0], lp[1][1] - j[1]) ? lp[0] : lp[1]; if (j[0] !== far[0] || j[1] !== far[1]) return [far, j]; }
-  return lp;
+  if (name === 'short') { var rt = bfsRoad(WORLD.brief, lp[0], lp[1]); if (rt && rt.length > 2) return roadShuttle([lp[0], rt[rt.length / 2 | 0]]); }
+  if (name === 'junction') { var j = nearestValid(z, 29.5, 18.5, 'ground'); var far = Math.hypot(lp[0][0] - j[0], lp[0][1] - j[1]) > Math.hypot(lp[1][0] - j[0], lp[1][1] - j[1]) ? lp[0] : lp[1]; if (j[0] !== far[0] || j[1] !== far[1]) return roadShuttle([far, j]); }
+  return roadShuttle(lp);
 }
 var PRESETS = {
   drone: { A: { label: 'High and wide', primary: 'camera', fallback: 'thermal', alt: 'high', speed: 'normal', onDet: 'carry' },
@@ -281,7 +325,7 @@ function createSim(cfg, spec) {
     S.obsBy[k] = new Uint8Array(W * H);
     if (k === 'mast') { st.x = a.pos[0] + 0.5; st.y = a.pos[1] + 0.5; st.launch = [st.x, st.y]; st.onRidge = WORLD.truth[idx(a.pos[0], a.pos[1])] === T.RIDGE; }
     else if (k === 'drone') { st.route = a.path.map(function (p) { return [p[0] + 0.5, p[1] + 0.5]; }); st.x = BASE[0]; st.y = BASE[1]; st.launch = BASE.slice(); st.wp = 0; st.battery = st.cap = droneEndurance(a); }
-    else { var r = groundRoute(WORLD.truth, a.path); st.route = r.cells.map(function (p) { return [p[0] + 0.5, p[1] + 0.5]; }); st.loop = r.loop; st.blocked = r.blocked; st.blockedAt = r.blockedAt; st.dir = 1;
+    else { var r = groundRoute(WORLD.truth, a.path); st.route = r.pts.slice(); st.loop = r.loop; st.blocked = r.blocked; st.blockedAt = r.blockedAt; st.dir = 1;
       if (!st.route.length) st.route = [[a.path[0][0] + 0.5, a.path[0][1] + 0.5]]; st.x = st.route[0][0]; st.y = st.route[0][1]; st.launch = [st.x, st.y]; st.wp = st.route.length > 1 ? 1 : 0; st.battery = st.cap = groundEndurance(a); }
     S.assets[k] = st;
   });
@@ -300,13 +344,9 @@ function activeSensor(S, st) {
 }
 function moveToward(st, tx, ty, dist) { var dx = tx - st.x, dy = ty - st.y, d = Math.hypot(dx, dy); if (d <= dist) { st.x = tx; st.y = ty; return true; } st.x += dx / d * dist; st.y += dy / d * dist; return false; }
 
-function roadPath(from, to) {
-  var a = [clamp(Math.floor(from[0]), 0, W - 1), clamp(Math.floor(from[1]), 0, H - 1)], b = [Math.floor(to[0]), Math.floor(to[1])];
-  var p = bfsRoad(WORLD.truth, a, b); return p ? p.map(function (c) { return [c[0] + 0.5, c[1] + 0.5]; }) : null;
-}
 function stepAsset(S, st, dt) {
   if (!st.alive || st.kind === 'mast') return;
-  var a = S.cfg[st.kind], v = ASSETS[st.kind].speeds[a.speed] * dt, moved = false;
+  var a = S.cfg[st.kind], tf = st.kind === 'ground' ? (GSPEED[gTerr(WORLD.truth, st.x, st.y)] || 0.35) : 1, v = ASSETS[st.kind].speeds[a.speed] * dt * tf, moved = false;
   /* battery: recharging at base */
   if (st.charging) { if (S.t >= st.charging) { st.charging = 0; st.battery = st.cap; st.landed = false; ev(S, st.name + ': recharged, back on patrol.'); } return; }
   /* battery: going home */
@@ -315,16 +355,16 @@ function stepAsset(S, st, dt) {
     if (st.kind === 'drone') arrived = moveToward(st, BASE[0], BASE[1], v);
     else { if (!st.homePath || !st.homePath.length) arrived = true; else { var hp = st.homePath[0]; if (moveToward(st, hp[0], hp[1], v)) st.homePath.shift(); arrived = !st.homePath.length; } }
     st.battery -= dt;
-    if (arrived) { st.goingHome = false; st.charging = S.t + RECHARGE; st.landed = true; st.revisit = null; if (st.kind === 'ground') st.backPath = roadPath([st.x, st.y], st.route[st.wp] || st.route[0]); ev(S, st.name + ': at base, recharging for ' + RECHARGE + ' s.'); }
+    if (arrived) { st.goingHome = false; st.charging = S.t + RECHARGE; st.landed = true; st.revisit = null; if (st.kind === 'ground') { var tg = st.route[st.wp] || st.route[0], bk = homePath(tg[0], tg[1]); st.backPath = bk ? bk.reverse() : null; } ev(S, st.name + ': at base, recharging for ' + RECHARGE + ' s.'); }
     void home; return;
   }
   if (st.halted) return;
   /* battery check: time needed to get home plus a margin */
-  var distHome = st.kind === 'drone' ? Math.hypot(st.x - BASE[0], st.y - BASE[1]) : Math.abs(st.x - BASE[0]) + Math.abs(st.y - BASE[1]);
+  var distHome = st.kind === 'drone' ? Math.hypot(st.x - BASE[0], st.y - BASE[1]) : homeTime(st.x, st.y) * 1.1;
   var speedNow = ASSETS[st.kind].speeds[a.speed];
   if (st.battery <= distHome / speedNow + 6) {
     st.goingHome = true; st.revisit = null;
-    if (st.kind === 'ground') { st.homePath = roadPath([st.x, st.y], BASE_CELL); if (!st.homePath) { st.goingHome = false; st.alive = false; ev(S, 'Ground robot: battery empty and no road home. Robot is out.', 'warn'); return; } }
+    if (st.kind === 'ground') { st.homePath = homePath(st.x, st.y); if (!st.homePath) { st.goingHome = false; st.alive = false; ev(S, 'Ground robot: battery empty and no way home. Robot is out.', 'warn'); return; } }
     ev(S, st.name + ': battery low, returning to base to recharge.', 'warn'); return;
   }
   if (st.revisit) {
@@ -344,7 +384,7 @@ function stepAsset(S, st, dt) {
     }
     moved = true;
   }
-  st.battery -= st.kind === 'drone' ? dt : (moved ? dt : dt * 0.3);
+  st.battery -= st.kind === 'drone' ? dt : (moved ? dt * (GDRAIN[gTerr(WORLD.truth, st.x, st.y)] || 1) : dt * 0.3);
   if (moved && st.gpsLost) { st.off[0] += (Math.cos(st.driftAng) * 0.09 + gauss(st.rng) * 0.04) * dt; st.off[1] += (Math.sin(st.driftAng) * 0.09 + gauss(st.rng) * 0.04) * dt; }
 }
 
@@ -435,6 +475,8 @@ function step(S, dt) {
     if (cmd.interval && Math.floor(S.t) % cmd.interval === 0) flushOutbox(S);
     var w = 0; for (var c = 0; c < W * H; c++) if (S.t - S.lastSeen[c] <= 60) w++; S.watchSum += w; S.watchN++;
     var open = 0; S.reports.forEach(function (r) { if (r.status === 'open') open++; }); if (open > S.maxQueue) S.maxQueue = open;
+    /* trail: last 60 s, true position and where the unit believes it is */
+    ['drone', 'ground'].forEach(function (k) { var st = S.assets[k], r1 = function (v) { return Math.round(v * 10) / 10; }; (st.trail = st.trail || []).push([r1(st.x), r1(st.y), r1(st.x + st.off[0]), r1(st.y + st.off[1])]); if (st.trail.length > 60) st.trail.shift(); });
   }
   S.reports.forEach(function (r) { if (r.status === 'open' && S.t >= r.exp) { r.status = 'expired'; r.tDec = r.exp; r.expiredAt = 'operator'; } else if (r.status === 'assessed' && S.t >= r.cmdExp) { r.status = 'expired'; r.tDec = r.cmdExp; r.expiredAt = 'command'; } });
   if (S.t >= S.spec.length) {
@@ -493,7 +535,7 @@ function logHash(S) { return hashStr(JSON.stringify(S.reports.map(function (r) {
 
 root.SimCore = { DET: DET, CLUT: CLUT, BASE: BASE, RECHARGE: RECHARGE, groundEndurance: groundEndurance, zonesCovered: zonesCovered, W: W, H: H, CELL_M: CELL_M, T: T, WORLD: WORLD, ZONES: ZONES, CONTACTS: CONTACTS, SENSORS: SENSORS, WEATHER: WEATHER, ASSETS: ASSETS, PRESETS: PRESETS,
   REVISIT: REVISIT, PAYLOAD: PAYLOAD, idx: idx, inb: inb, zoneOf: zoneOf, square: square, rating: rating, payloadOf: payloadOf, droneEndurance: droneEndurance,
-  contactPos: contactPos, ROUTES: ROUTES, routeTemplate: routeTemplate, groundRoute: groundRoute, bfsRoad: bfsRoad, pathLength: pathLength, defaultPath: defaultPath, defaultConfig: defaultConfig,
+  contactPos: contactPos, ROUTES: ROUTES, routeTemplate: routeTemplate, groundRoute: groundRoute, GSPEED: GSPEED, GDRAIN: GDRAIN, homeTime: homeTime, bfsRoad: bfsRoad, pathLength: pathLength, defaultPath: defaultPath, defaultConfig: defaultConfig,
   applyPreset: applyPreset, roundSpec: roundSpec, validate: validate, createSim: createSim, step: step, decide: decide, assess: assess, cqueue: cqueue, retask: retask, queue: queue, score: score,
   runHeadless: runHeadless, logHash: logHash, hashStr: hashStr };
 if (typeof module !== 'undefined' && module.exports) module.exports = root.SimCore;

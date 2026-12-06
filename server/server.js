@@ -24,7 +24,7 @@ function newGroup(name) {
 }
 function newClass() {
   const code = newCode();
-  classes[code] = { code, token: crypto.randomBytes(12).toString('hex'), created: Date.now(), touched: Date.now(), round: 1,
+  classes[code] = { code, token: crypto.randomBytes(12).toString('hex'), created: Date.now(), touched: Date.now(), round: 1, lockR1: false,
                     ov: { seed: '', length: 360, weather: '' }, phase: 'setup', running: false, speed: 1, groups: {} };
   return classes[code];
 }
@@ -79,7 +79,7 @@ function pubReport(r, truth) {
 function mapString(S) { let s = ''; for (let i = 0; i < C.W * C.H; i++) s += S.observed[i] ? (S.returned[i] ? '2' : '1') : '0'; return s; }
 function truthList(S) { return C.CONTACTS.map(c => { const p = C.contactPos(c, S.t); return { id: c.id, real: c.real, label: c.label, x: p.x, y: p.y }; }); }
 function groupView(cl, g, role, full) {
-  const S = g.sim, v = { phase: cl.phase, round: cl.round, running: cl.running, speed: cl.speed, spec: spec(cl), cfg: g.cfg, ready: g.ready,
+  const S = g.sim, v = { phase: cl.phase, round: cl.round, lockR1: !!cl.lockR1, running: cl.running, speed: cl.speed, spec: spec(cl), cfg: g.cfg, ready: g.ready,
     texts: g.texts, corrections: g.corrections, workload: g.workload, active: ROLES.filter(r => active(g, r)), myAssets: opAssets(g, role) };
   if (!S) return v;
   const truth = cl.phase === 'debrief';
@@ -89,13 +89,13 @@ function groupView(cl, g, role, full) {
     reps = S.reports.filter(r => r.status === 'open' || r.status === 'assessed' || r.status === 'confirmed' || recent.indexOf(r.id) >= 0);
   } else reps = S.reports;
   v.sim = { t: S.t, length: S.spec.length, done: S.done, weather: S.weather, commsDown: S.commsDown, events: S.events.slice(-40),
-            assets: KINDS.map(k => { const st = S.assets[k]; return { kind: k, x: st.x + (truth ? 0 : st.off[0]), y: st.y + (truth ? 0 : st.off[1]), alive: st.alive, gpsLost: st.gpsLost, charging: !!st.charging, goingHome: !!st.goingHome, battery: st.battery ? Math.round(st.battery) : 0, cap: st.cap || 0 }; }),
+            assets: KINDS.map(k => { const st = S.assets[k]; return { kind: k, x: st.x + (truth ? 0 : st.off[0]), y: st.y + (truth ? 0 : st.off[1]), alive: st.alive, gpsLost: st.gpsLost, charging: !!st.charging, goingHome: !!st.goingHome, battery: st.battery ? Math.round(st.battery) : 0, cap: st.cap || 0, trail: (st.trail || []).map(p => truth ? [p[0], p[1]] : [p[2], p[3]]) }; }),
             reports: reps.map(r => pubReport(r, truth)), map: mapString(S), nReports: S.reports.length };
   if (truth) { v.score = C.score(S); delete v.score.foundIds; v.found = C.score(S).foundIds; v.truth = truthList(S); }
   return v;
 }
 function facView(cl) {
-  return { code: cl.code, phase: cl.phase, round: cl.round, running: cl.running, speed: cl.speed, ov: cl.ov, spec: spec(cl),
+  return { code: cl.code, phase: cl.phase, round: cl.round, lockR1: !!cl.lockR1, running: cl.running, speed: cl.speed, ov: cl.ov, spec: spec(cl),
     groups: Object.values(cl.groups).map(g => {
       const o = { name: g.name, ready: g.ready, active: ROLES.filter(r => active(g, r)), results: g.results };
       if (g.sim) { const sc = C.score(g.sim); o.live = { t: g.sim.t, total: sc.total, found: sc.found, falseConf: sc.falseConf, expired: sc.expired, waiting: C.queue(g.sim).length, atCommand: C.cqueue(g.sim).length, done: g.sim.done }; }
@@ -137,6 +137,7 @@ function facAct(cl, a) {
     case 'speed': cl.speed = [1, 2, 4].indexOf(+a.value) >= 0 ? +a.value : 1; return null;
     case 'round': if (cl.phase !== 'setup') return 'Change the round during setup.'; cl.round = [1, 2, 3].indexOf(+a.value) >= 0 ? +a.value : 1; return null;
     case 'ov': cl.ov = { seed: (a.value && a.value.seed) || '', length: +(a.value && a.value.length) || 360, weather: (a.value && a.value.weather) || '' }; return null;
+    case 'lock': cl.lockR1 = !!a.value; return null;
     case 'removeGroup': delete cl.groups[a.name]; return null;
     default: return 'Unknown action.';
   }
