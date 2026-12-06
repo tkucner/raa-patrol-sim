@@ -454,6 +454,8 @@ function deliver(S, r) {
   r.status = r.conf < op.filter ? 'filtered' : 'open';
   S.reports.push(r); S.assets[r.asset].stats.reports++; if (!r.real) S.assets[r.asset].stats.falseSent++;
 }
+/* operator detector threshold, changeable during the mission: open reports below it are dropped from the queue */
+function setThreshold(S, th) { S.cfg.operator.filter = th; S.reports.forEach(function (r) { if (r.status === 'open' && r.conf < th) r.status = 'filtered'; }); }
 function applyInject(S, inj) {
   var st = inj.asset ? S.assets[inj.asset] : null;
   if (inj.type === 'comms') { S.commsDown = true; S.commsUntil = S.t + inj.dur; ev(S, 'Comms: link to all robots lost. Reports are being held.', 'warn'); }
@@ -535,7 +537,7 @@ function logHash(S) { return hashStr(JSON.stringify(S.reports.map(function (r) {
 
 root.SimCore = { DET: DET, CLUT: CLUT, BASE: BASE, RECHARGE: RECHARGE, groundEndurance: groundEndurance, zonesCovered: zonesCovered, W: W, H: H, CELL_M: CELL_M, T: T, WORLD: WORLD, ZONES: ZONES, CONTACTS: CONTACTS, SENSORS: SENSORS, WEATHER: WEATHER, ASSETS: ASSETS, PRESETS: PRESETS,
   REVISIT: REVISIT, PAYLOAD: PAYLOAD, idx: idx, inb: inb, zoneOf: zoneOf, square: square, rating: rating, payloadOf: payloadOf, droneEndurance: droneEndurance,
-  contactPos: contactPos, ROUTES: ROUTES, routeTemplate: routeTemplate, groundRoute: groundRoute, GSPEED: GSPEED, GDRAIN: GDRAIN, homeTime: homeTime, bfsRoad: bfsRoad, pathLength: pathLength, defaultPath: defaultPath, defaultConfig: defaultConfig,
+  contactPos: contactPos, ROUTES: ROUTES, routeTemplate: routeTemplate, groundRoute: groundRoute, setThreshold: setThreshold, GSPEED: GSPEED, GDRAIN: GDRAIN, homeTime: homeTime, bfsRoad: bfsRoad, pathLength: pathLength, defaultPath: defaultPath, defaultConfig: defaultConfig,
   applyPreset: applyPreset, roundSpec: roundSpec, validate: validate, createSim: createSim, step: step, decide: decide, assess: assess, cqueue: cqueue, retask: retask, queue: queue, score: score,
   runHeadless: runHeadless, logHash: logHash, hashStr: hashStr };
 if (typeof module !== 'undefined' && module.exports) module.exports = root.SimCore;

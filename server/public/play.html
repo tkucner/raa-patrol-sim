@@ -362,11 +362,12 @@ function assetPanel(cfg, k) {
   return h + '<div class="card"><h3>Vendor cards</h3>' + vendorTable([a.primary, a.fallback]) + '</div>';
 }
 var CHECKS = '<ol class="checks"><li><b>What did it see?</b> Does the description fit a real target?</li><li><b>Does another sensor agree?</b> Two different sensors near the same place is much stronger.</li><li><b>Does it make sense there?</b> A vehicle in the marsh or a hot spot on a roof is suspicious.</li><li><b>Can this sensor be trusted right now?</b> Camera at night, thermal at midday, acoustic in rain: weak.</li></ol>';
+function thSlider(val, dis) { return '<label class="row"><span>Detector threshold</span><b class="thVal">' + val + '%</b></label><input type="range" class="th" min="0" max="90" step="5" value="' + val + '"' + (dis || '') + ' style="width:100%">'; }
 function operatorPanel(cfg) {
   var o = cfg.operator, ed = canEdit('operator') && !locked(), dis = ed ? '' : ' disabled';
   return '<div class="card"><h3>Operator stations</h3>' +
     '<label class="row">Queue order <select data-part="operator" data-f="order"' + dis + '>' + opt([['oldest', 'Oldest first'], ['confidence', 'Highest confidence first'], ['newest', 'Newest first']], o.order) + '</select></label>' +
-    '<label class="row">Hide reports below <select data-part="operator" data-f="filter"' + dis + '>' + opt([[0, 'show everything'], [35, '35% confidence'], [50, '50% confidence']], o.filter) + '</select></label>' +
+    thSlider(o.filter, dis) + '<div class="note">Reports with lower confidence are dropped before they reach the operators. 0% shows everything. Operators can also change it during the mission.</div>' +
     '<label class="row">Report expires after <select data-part="operator" data-f="expiry"' + dis + '>' + opt([[14, '14 s'], [22, '22 s'], [35, '35 s']], o.expiry) + '</select></label>' +
     '<div class="note">Operator 1 handles the drone and the mast, Operator 2 the ground robot. If Operator 2 is not connected, Operator 1 gets every report.</div></div>' +
     '<div class="card"><h3>Before you send a report to command: four checks</h3>' + CHECKS + '</div>';
@@ -402,6 +403,7 @@ function missionSkeleton(v) {
   var role = ME.role, h = '<div class="card mbar"><div><div class="clock" id="mClock"></div><div class="note" id="mWx"></div></div><div class="note" id="mRun"></div></div>';
   h += '<div class="kpis"><div class="kpi"><b id="k1">0</b><span id="k1l"></span></div><div class="kpi"><b id="k2">0</b><span id="k2l"></span></div><div class="kpi"><b id="k3">0</b>confirmed</div></div>';
   h += '<div class="card"><h3>Sensor view</h3><canvas id="sv" width="420" height="190" style="width:100%;border-radius:6px;display:block"></canvas><div class="note" id="svCap"></div></div>';
+  if (/^operator/.test(role)) h += '<div class="card">' + thSlider(v.sim ? v.sim.threshold : v.cfg.operator.filter) + '<div class="note" id="thDropped"></div></div>';
   if (/^operator/.test(role)) h += '<div class="card"><h3>Your queue <span class="note" id="qAssets"></span></h3><div id="queue"></div><div class="note" id="qMore"></div></div>';
   else if (role === 'commander') h += '<div class="card"><h3>From the operators</h3><div id="queue"></div><div class="note" id="qMore"></div></div>';
   else h += '<div class="card"><h3>Your ' + esc(C.ASSETS[role].name.toLowerCase()) + '</h3><div id="assetStatus"></div></div>';
@@ -450,6 +452,7 @@ function updateMission(v) {
     $('qMore').textContent = q.length > 4 ? '+ ' + (q.length - 4) + ' more waiting' : '';
   }
   if ($('assetStatus')) { var st = S.assets.filter(function (a) { return a.kind === ME.role; })[0], a = v.cfg[ME.role]; $('assetStatus').innerHTML = '<div>' + (st.alive ? st.charging ? 'Recharging at base' : st.goingHome ? '<span class="warn">Battery low, returning to base</span>' : 'Working' : '<span class="warn">Platform lost</span>') + (st.cap ? ' · battery ' + Math.max(0, Math.round(st.battery / st.cap * 100)) + '%' : '') + (st.gpsLost ? ' · <span class="warn">positioning lost</span>' : '') + '</div><div class="note">Sensors: ' + esc(C.SENSORS[a.primary].name) + (a.fallback ? ' then ' + esc(C.SENSORS[a.fallback].name) : '') + '. The sensor view shows your latest report.</div>'; }
+  if ($('thDropped')) { $('thDropped').textContent = 'Dropped by the threshold so far: ' + (S.nFiltered || 0) + ' report' + (S.nFiltered === 1 ? '' : 's') + '.'; var ths = document.querySelector('input.th'); if (ths && document.activeElement !== ths && +ths.value !== S.threshold) { ths.value = S.threshold; document.querySelector('.thVal').textContent = S.threshold + '%'; } }
   var sel = UI.hover != null ? S.reports.filter(function (r) { return r.id === UI.hover; })[0] : null;
   drawReportView(sel || q[0] || null, S.weather);
   if (S.events.length + S.t * 0 !== lastLog) { $('log').innerHTML = S.events.slice().reverse().map(function (e) { return '<div' + (e.kind === 'warn' ? ' class="warn"' : '') + '>' + mmss(e.t) + ' ' + esc(e.text) + '</div>'; }).join(''); lastLog = S.events.length; }
@@ -482,7 +485,8 @@ function debriefSide(v) {
   var d = { opOk: 0, opBad: 0, opExp: 0, cOkReal: 0, cOkFalse: 0, cDisReal: 0, cDisFalse: 0, cExp: 0 };
   v.sim.reports.forEach(function (r) { var real = truthOf(r) === 'Real'; if (r.verdict) { if ((r.verdict === 'real') === real) d.opOk++; else d.opBad++; } else if (r.status === 'expired' && r.expiredAt === 'operator') d.opExp++;
     if (r.status === 'confirmed') { if (real) d.cOkReal++; else d.cOkFalse++; } else if (r.status === 'rejected' && r.verdict) { if (real) d.cDisReal++; else d.cDisFalse++; } else if (r.status === 'expired' && r.expiredAt === 'command') d.cExp++; });
-  h += '<div class="card"><h3>Operators</h3><table><tr><td>Judged correctly</td><td><b>' + d.opOk + '</b></td></tr><tr><td>Judged wrongly</td><td><b>' + d.opBad + '</b></td></tr><tr><td>Expired before judging</td><td><b>' + d.opExp + '</b></td></tr></table></div>';
+  var thDrop = v.sim.reports.filter(function (r) { return r.status === 'filtered'; }), thReal = thDrop.filter(function (r) { return truthOf(r) === 'Real'; }).length;
+  h += '<div class="card"><h3>Operators</h3><table><tr><td>Dropped by the detector threshold (' + v.cfg.operator.filter + '%)</td><td><b>' + thDrop.length + '</b>' + (thDrop.length ? ' · ' + thReal + ' of them real' : '') + '</td></tr><tr><td>Judged correctly</td><td><b>' + d.opOk + '</b></td></tr><tr><td>Judged wrongly</td><td><b>' + d.opBad + '</b></td></tr><tr><td>Expired before judging</td><td><b>' + d.opExp + '</b></td></tr></table></div>';
   h += '<div class="card"><h3>Command</h3><table><tr><td>Confirmed, and real</td><td><b>' + d.cOkReal + '</b></td></tr><tr><td>Confirmed, but false or misplaced</td><td><b>' + d.cOkFalse + '</b></td></tr><tr><td>Dismissed, but real</td><td><b>' + d.cDisReal + '</b></td></tr><tr><td>Dismissed, and false</td><td><b>' + d.cDisFalse + '</b></td></tr><tr><td>Expired at command</td><td><b>' + d.cExp + '</b></td></tr></table><div style="margin-top:6px"><button data-do="review">Review every report with the truth</button></div></div>';
   h += '<div class="card"><h3>Operator workload</h3>Expired: <b>' + sc.workload.expired + '</b> · longest queue <b>' + sc.workload.maxQueue + '</b> · self-rating ' + v.workload.join(' / ') + '</div>';
   return h;
@@ -540,11 +544,13 @@ function render() {
 
 /* ================= interactions ================= */
 function sendCfg(part, value) { UI.editAt = Date.now(); act('cfg', { part: part, value: value }); }
+document.addEventListener('input', function (e) { var t = e.target; if (t.classList && t.classList.contains('th')) { var l = t.parentNode.querySelector('.thVal') || document.querySelector('.thVal'); if (l) l.textContent = t.value + '%'; } });
 document.addEventListener('change', function (e) {
   var t = e.target;
   if (t.id === 'pvLook') { UI.pvLook = t.value; drawPreviews(); return; }
   if (t.id === 'pvWx') { UI.pvWx = t.value; drawPreviews(); return; }
   if (t.id === 'corrType') { UI.corrType = t.value; return; }
+  if (t.classList && t.classList.contains('th')) { if (ST && ST.cfg) ST.cfg.operator.filter = +t.value; UI.editAt = Date.now(); act('threshold', { value: +t.value }); return; }
   if (t.id === 'fLock') { act('lock', { value: t.checked }); return; }
   if (t.id === 'fRound') { act('round', { value: +t.value }); return; }
   if (t.id === 'fLen') { act('ov', { value: { seed: FAC.ov.seed, length: +t.value, weather: FAC.ov.weather } }); return; }

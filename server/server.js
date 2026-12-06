@@ -90,7 +90,7 @@ function groupView(cl, g, role, full) {
   } else reps = S.reports;
   v.sim = { t: S.t, length: S.spec.length, done: S.done, weather: S.weather, commsDown: S.commsDown, events: S.events.slice(-40),
             assets: KINDS.map(k => { const st = S.assets[k]; return { kind: k, x: st.x + (truth ? 0 : st.off[0]), y: st.y + (truth ? 0 : st.off[1]), alive: st.alive, gpsLost: st.gpsLost, charging: !!st.charging, goingHome: !!st.goingHome, battery: st.battery ? Math.round(st.battery) : 0, cap: st.cap || 0, trail: (st.trail || []).map(p => truth ? [p[0], p[1]] : [p[2], p[3]]) }; }),
-            reports: reps.map(r => pubReport(r, truth)), map: mapString(S), nReports: S.reports.length };
+            reports: reps.map(r => pubReport(r, truth)), map: mapString(S), nReports: S.reports.length, nFiltered: S.reports.filter(r => r.status === 'filtered').length, threshold: S.cfg.operator.filter };
   if (truth) { v.score = C.score(S); delete v.score.foundIds; v.found = C.score(S).foundIds; v.truth = truthList(S); }
   return v;
 }
@@ -116,6 +116,12 @@ function act(cl, g, role, a) {
       else if (KINDS.indexOf(a.part) >= 0) { const dst = {}; CFG_FIELDS[a.part].forEach(f => { if (v[f] !== undefined) dst[f] = v[f]; }); g.cfg[a.part] = dst; }
       else return 'Unknown setting.';
       g.ready = false; return null;
+    }
+    case 'threshold': {
+      if (cl.phase !== 'setup' && cl.phase !== 'mission') return 'Not allowed now.';
+      if (!canEdit(role, 'operator')) return 'Only the operators set the detector threshold.';
+      const th = Math.max(0, Math.min(90, Math.round((+a.value || 0) / 5) * 5));
+      g.cfg.operator.filter = th; if (S) C.setThreshold(S, th); return null;
     }
     case 'ready': if (role !== 'commander' && role !== 'facilitator') return 'Only the commander can mark the unit ready.'; g.ready = !!a.value; return null;
     case 'assess': if (!S || (!/^operator/.test(role) && role !== 'facilitator')) return 'Only operators assess reports.'; return C.assess(S, +a.id, a.verdict === 'real' ? 'real' : 'false', String(a.note || '').slice(0, 200), role) ? null : 'That report is no longer open.';
