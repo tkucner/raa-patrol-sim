@@ -474,6 +474,82 @@ function renderRadar(cv, o, seed, q, blind, kk) {
     g.fillText('range ~' + Math.round(S.tR) + ' m · bearing ' + ((Math.round(S.tA * 57.3) + 90) % 360) + '° · ' + (o.moving ? 'moving' : 'still'), sx, h - 5 * kk);
   }
 }
+/* Fixed 4D imaging radar (single-chip mmWave, e.g. a TI AWR-series sensor) on the drone and the ground robot.
+   No rotation: a field of view of about +-60 degrees. Each frame is a sparse point cloud; every point has range,
+   bearing, height and Doppler (radial speed). Static points are grey (own motion removed), moving points are
+   coloured by speed. Fewer points come back from far away, so from a high drone a person is one point or none. */
+var R4 = { ground: { H: 0.6, look: 0, hmax: 6, name: '0.6 m up, forward' }, low: { H: 30, look: -25, hmax: 40, name: '30 m up, angled down' },
+           high: { H: 100, look: -60, hmax: 110, name: '100 m up, looking down' } };
+function radarCloud(o, seed, q, blind) {
+  var r = vrng(seed + 5), G = R4[o.platform === 'drone' ? (o.alt === 'low' ? 'low' : 'high') : 'ground'], RMAX = 80, pts = [], rain = o.weather === 'rain';
+  var dep = Math.min(89, -G.look + 20), minR = G.H > 2 ? G.H / Math.tan(dep * Math.PI / 180) : 0;
+  function add(x, y, z, v, snr, kind) { var rr = Math.hypot(x, y); if (y <= 0 || rr > RMAX || rr < minR || Math.abs(Math.atan2(x, y)) > 1.05) return; pts.push({ x: x, y: y, z: z, v: v, s: cl01(snr), k: kind }); }
+  function slantGain(x, y, z) { var sl = Math.hypot(Math.hypot(x, y), G.H - z); return Math.min(1, Math.pow(35 / Math.max(35, sl), 2)); }
+  /* ground clutter that survives the detector's threshold, and a few strong static structures */
+  var nG = (o.platform === 'drone' ? 45 : 30) + (rain ? 50 : 0);
+  for (var i = 0; i < nG; i++) { var ga = (r() - 0.5) * 2.1, gr = (rain ? Math.pow(r(), 1.8) : r()) * RMAX; add(Math.sin(ga) * gr, Math.cos(ga) * gr, r() * 0.3, (r() - 0.5) * 0.15, 0.1 + r() * 0.25, 'ground'); }
+  var nS = 2 + Math.floor(r() * 3);
+  for (var s = 0; s < nS; s++) {
+    var sa = (r() - 0.5) * 1.9, sr = 20 + r() * 55, sx = Math.sin(sa) * sr, sy = Math.cos(sa) * sr, ori = r() * 3.14, len = 6 + r() * 14, n = Math.round((6 + r() * 10) * (0.4 + slantGain(sx, sy, 2)));
+    for (var k = 0; k < n; k++) { var t = r() - 0.5; add(sx + Math.cos(ori) * len * t, sy + Math.sin(ori) * len * t, r() * (3 + r() * 5), (r() - 0.5) * 0.15, 0.4 + r() * 0.5, 'struct'); }
+  }
+  var nGh = 3 + Math.floor(r() * 4);
+  for (i = 0; i < nGh; i++) { var ha = (r() - 0.5) * 2, hr = 10 + r() * 70; add(Math.sin(ha) * hr, Math.cos(ha) * hr, r() * 4, (r() - 0.5) * 6, 0.1 + r() * 0.2, 'ghost'); }   // multipath ghosts, random speed
+  /* the target: cluster size from its size and distance; speed from what it is; a walking person spreads in speed */
+  var ta = (r() - 0.5) * 1.6, tr = Math.max(18, minR + 6) + r() * (70 - Math.max(18, minR + 6)), tx = Math.sin(ta) * tr, ty = Math.cos(ta) * tr, look = o.look;
+  var base = { vehicle: 18, metal: 14, person: 5, animal: 4, debris: 3, heat: 3, unclear: 3 }[look] || 3, ext = { vehicle: 2.2, metal: 1.5, person: 0.4, animal: 0.5 }[look] || 0.6;
+  var tz0 = look === 'heat' || look === 'metal' ? 4 : 0, th = { vehicle: 1.5, person: 1.8, animal: 0.8 }[look] || 0.5;
+  var speed = o.moving ? ({ vehicle: 6, person: 1.4, animal: 2.2 }[look] || 1) : 0, hd = r() * 6.283, vr = speed * Math.cos(hd);
+  var nT = blind ? 0 : Math.round(base * (0.35 + 0.65 * q) * slantGain(tx, ty, tz0) * (rain ? 0.85 : 1)); if (!blind && o.conf != null && nT < 1) nT = 1;
+  for (i = 0; i < nT; i++) { var vv = vr + (look === 'person' && o.moving ? (r() - 0.5) * 2.2 : look === 'animal' && o.moving ? (r() - 0.5) * 1.5 : (r() - 0.5) * 0.3);
+    add(tx + (r() - 0.5) * 2 * ext, ty + (r() - 0.5) * 2 * ext, tz0 + r() * th, vv, 0.4 + 0.5 * q * r() + (look === 'vehicle' || look === 'metal' ? 0.25 : 0), 'target'); }
+  return { pts: pts, G: G, RMAX: RMAX, minR: minR, tx: tx, ty: ty, tr: tr, ta: ta, vr: vr, nT: nT, tz: tz0 + th / 2 };
+}
+function dopplerColour(v, s) {
+  var a = 0.35 + 0.6 * s; if (Math.abs(v) < 0.3) return 'rgba(205,210,215,' + a + ')';
+  var f = cl01(Math.abs(v) / 6); return v < 0 ? 'rgba(' + Math.round(70 - 40 * f) + ',' + Math.round(170 + 40 * f) + ',255,' + Math.min(1, a + 0.2) + ')' : 'rgba(255,' + Math.round(150 - 90 * f) + ',' + Math.round(70 - 40 * f) + ',' + Math.min(1, a + 0.2) + ')';
+}
+function renderRadar4D(cv, o, seed, q, blind, kk) {
+  var g = cv.getContext('2d'), w = cv.width, h = cv.height, D = radarCloud(o, seed, q, blind), G = D.G, RM = D.RMAX;
+  g.fillStyle = '#04070a'; g.fillRect(0, 0, w, h);
+  var top = 24 * kk, bh = h - top - 6, bw = Math.min(w * 0.5, bh * 1.75), sc = Math.min(bh - 10 * kk, bw / 2 / Math.sin(1.05)) / RM, ox = 4 + bw / 2, oy = top + (bh + RM * sc) / 2 + 2 * kk;
+  /* top-down fan: radar at the bottom, looking up the picture */
+  g.fillStyle = '#0c141b'; g.beginPath(); g.moveTo(ox, oy); g.arc(ox, oy, RM * sc, -Math.PI / 2 - 1.05, -Math.PI / 2 + 1.05); g.closePath(); g.fill();
+  g.strokeStyle = 'rgba(255,255,255,.12)'; g.lineWidth = 1; g.font = Math.round(8 * kk) + 'px Arial'; g.fillStyle = 'rgba(255,255,255,.45)';
+  if (D.minR > 1) { g.fillStyle = '#04070a'; g.beginPath(); g.moveTo(ox, oy); g.arc(ox, oy, D.minR * sc, -Math.PI / 2 - 1.05, -Math.PI / 2 + 1.05); g.closePath(); g.fill(); g.fillStyle = 'rgba(255,255,255,.4)'; g.fillText('below the beam', ox - 28 * kk, oy - D.minR * sc / 2); g.fillStyle = 'rgba(255,255,255,.45)'; }
+  [20, 40, 60, 80].forEach(function (m) { g.beginPath(); g.arc(ox, oy, m * sc, -Math.PI / 2 - 1.05, -Math.PI / 2 + 1.05); g.stroke(); g.fillText(m + ' m', ox + 2, oy - m * sc + 9 * kk); });
+  [-1.05, -0.52, 0.52, 1.05].forEach(function (a) { g.beginPath(); g.moveTo(ox, oy); g.lineTo(ox + Math.sin(a) * RM * sc, oy - Math.cos(a) * RM * sc); g.stroke(); });
+  D.pts.slice().sort(function (a, b) { return a.s - b.s; }).forEach(function (p) {
+    g.fillStyle = dopplerColour(p.v, p.s); g.beginPath(); g.arc(ox + p.x * sc, oy - p.y * sc, (1 + 2.2 * p.s) * kk, 0, 7); g.fill(); });
+  if (!blind && o.conf != null) {
+    var bx = ox + D.tx * sc, by = oy - D.ty * sc, bs = Math.max(7 * kk, 3.5 * sc), lab = 'track ' + (o.conf / 100).toFixed(2);
+    g.font = 'bold ' + Math.round(10 * kk) + 'px Arial'; var lw = g.measureText(lab).width + 6 * kk, lx = bx > ox ? bx - bs - lw : bx + bs, ly = Math.max(top + 2, by - bs - 14 * kk);
+    g.strokeStyle = '#ffe14d'; g.lineWidth = 1.5; g.strokeRect(bx - bs, by - bs, 2 * bs, 2 * bs); g.fillStyle = '#ffe14d'; g.fillRect(lx, ly, lw, 13 * kk); g.fillStyle = '#1a1400'; g.fillText(lab, lx + 3 * kk, ly + 10 * kk);
+  }
+  g.fillStyle = '#fff'; g.beginPath(); g.moveTo(ox, oy - 6 * kk); g.lineTo(ox - 4 * kk, oy); g.lineTo(ox + 4 * kk, oy); g.closePath(); g.fill();
+  /* side view: height against distance, showing where the radar sits and where its beam reaches the ground */
+  var sx = ox + bw / 2 + 12 * kk, sw = w - sx - 8, sy = top + 14 * kk, sh = h - sy - 50 * kk;
+  if (sw > 60 && sh > 30) {
+    var hx = sw / RM, hy = sh / G.hmax, gy = sy + sh;
+    g.fillStyle = '#0c141b'; g.fillRect(sx, sy, sw, sh); g.strokeStyle = 'rgba(255,255,255,.25)'; g.beginPath(); g.moveTo(sx, gy); g.lineTo(sx + sw, gy); g.stroke();
+    var rx = sx, ry = gy - G.H * hy;
+    g.save(); g.beginPath(); g.rect(sx, sy, sw, sh); g.clip();
+    g.fillStyle = 'rgba(255,225,77,.13)'; g.beginPath(); g.moveTo(rx, ry);
+    [G.look + 15, G.look - 15].forEach(function (el, i2) { var e = el * Math.PI / 180, L = 400; g.lineTo(rx + Math.cos(e) * L * hx, ry - Math.sin(e) * L * hy); });
+    g.closePath(); g.fill();
+    D.pts.forEach(function (p) { var px = sx + Math.hypot(p.x, p.y) * hx, py = gy - p.z * hy; if (px > sx + sw) return; g.fillStyle = dopplerColour(p.v, p.s); g.beginPath(); g.arc(px, py, (0.8 + 1.6 * p.s) * kk, 0, 7); g.fill(); });
+    g.fillStyle = '#fff'; g.beginPath(); g.arc(rx + 3 * kk, ry, 3 * kk, 0, 7); g.fill(); g.restore();
+    g.fillStyle = 'rgba(255,255,255,.7)'; g.font = Math.round(9 * kk) + 'px Arial';
+    g.fillText('Side view · radar ' + G.name, sx, sy - 4 * kk);
+    /* speed legend */
+    var ly2 = gy + 6 * kk, lw2 = Math.min(sw, 200 * kk);
+    for (var xx = 0; xx < lw2; xx++) { var vv = (xx / lw2 - 0.5) * 12; g.fillStyle = dopplerColour(vv, 1); g.fillRect(sx + xx, ly2, 1, 6 * kk); }
+    g.fillStyle = 'rgba(255,255,255,.7)'; g.fillText('toward  ←  still (grey)  →  away', sx, h - 27 * kk);
+    var sp = Math.abs(D.vr) < 0.3 ? 'still' : (D.vr < 0 ? 'toward ' : 'away ') + Math.abs(D.vr).toFixed(1) + ' m/s';
+    g.fillText('range ~' + Math.round(D.tr) + ' m · bearing ' + (D.ta >= 0 ? '+' : '−') + Math.abs(Math.round(D.ta * 57.3)) + '°', sx, h - 15 * kk);
+    g.fillText(sp + ' · ' + D.nT + ' point' + (D.nT === 1 ? '' : 's') + ' on the contact', sx, h - 4 * kk);
+  }
+}
 function magma(v) { v = cl01(v); var rr = cl01(v * 1.5) * 255, gg = cl01((v - 0.4) * 1.7) * 255, bb = Math.min(255, cl01(v < 0.45 ? v * 1.3 : 1.05 - v) * 190 + cl01(v - 0.85) * 400); return 'rgb(' + (rr | 0) + ',' + (gg | 0) + ',' + (bb | 0) + ')'; }
 function renderAcoustic(cv, o, seed, q, blind, kk) {
   var g = cv.getContext('2d'), w = cv.width, h = cv.height, r = vrng(seed + 4), look = o.look;
@@ -503,7 +579,7 @@ function sensorView(cvs, o) {
   g.save(); g.clearRect(0, 0, w, h);
   if (o.sensor === 'camera' || o.sensor === 'thermal') renderImage(cvs, o, L, seed, q, blind, kk);
   else if (o.sensor === 'lidar') renderLidar(cvs, o, L, seed, q, m, blind, kk);
-  else if (o.sensor === 'radar') renderRadar(cvs, o, seed, q, blind, kk);
+  else if (o.sensor === 'radar') { if (o.platform === 'mast' || !o.platform) renderRadar(cvs, o, seed, q, blind, kk); else renderRadar4D(cvs, o, seed, q, blind, kk); }
   else renderAcoustic(cvs, o, seed, q, blind, kk);
   if (blind) { g.fillStyle = 'rgba(0,0,0,.55)'; g.fillRect(0, h - 30 * kk, w, 30 * kk); g.fillStyle = '#fff'; g.font = 'bold ' + (13 * kk) + 'px Arial'; g.fillText('Blinded by ' + C.WEATHER[o.weather].label.toLowerCase(), 8, h - 10 * kk); }
   g.fillStyle = 'rgba(0,0,0,.55)'; g.fillRect(0, 0, w, 22 * kk); g.fillStyle = '#fff'; g.font = 'bold ' + (12 * kk) + 'px Arial';
@@ -515,6 +591,7 @@ var PREVIEW_T = [['person', 'Person'], ['vehicle', 'Vehicle'], ['heat', 'Hot roo
 function previewConf(sensor, look, w) { var real = look === 'person' || look === 'vehicle', b = real ? C.DET[sensor][look] : C.CLUT[look][sensor]; return Math.round(100 * Math.min(0.95, (real ? 0.3 : 0.2) + 0.6 * b * C.WEATHER[w].m[sensor])); }
 function caption(sensor, platform, alt) {
   var mode = viewMode({ platform: platform, alt: alt });
+  if (sensor === 'radar') return CAPTION.radar + (platform === 'mast' ? ' Rotating 360° scanner on the mast.' : ' Fixed 4D radar chip: a few points with height and speed' + (platform === 'drone' ? (alt === 'low' ? '; more points when low.' : '; very few points from high up.') : '.'));
   return CAPTION[sensor] + (sensor === 'camera' || sensor === 'thermal' || sensor === 'lidar' ? ' Seen ' + VIEWPOINT[mode] + '.' : '');
 }
 root.SimViews = { sensorView: sensorView, CAPTION: CAPTION, caption: caption, PREVIEW_T: PREVIEW_T, previewConf: previewConf, viewMode: viewMode };
