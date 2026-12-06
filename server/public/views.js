@@ -1,5 +1,8 @@
 /* Patrol Unit Simulator: sensor views (what each sensor returns, seen from its platform).
-   Shared by the classroom client and the single-file version. Needs window.SimCore. */
+   Shared by the classroom client and the single-file version. Needs window.SimCore.
+   Each view is drawn procedurally: a scene in metres, rendered, reduced to the sensor's own resolution and scaled
+   back up (blur), then sensor noise, weather and the detector's box. Thermal paints a temperature per part
+   (white-hot): engine bay, exhaust and moving tyres are hot, the body near air temperature, glass reads cold. */
 (function (root) {
 'use strict';
 var C = root.SimCore;
@@ -9,119 +12,400 @@ var CAPTION = { camera: 'Shape and colour, if there is light. Cannot see heat.',
 var VIEWPOINT = { eye: 'eye level', mast: 'from the mast, about 10 m up', oblique: 'from the drone, low and angled', nadir: 'from the drone, high and looking down' };
 function vrng(seed) { var a = seed >>> 0; return function () { a = (a * 1664525 + 1013904223) >>> 0; return a / 4294967296; }; }
 function viewMode(o) { if (o.platform === 'drone') return o.alt === 'low' ? 'oblique' : 'nadir'; if (o.platform === 'mast') return 'mast'; return 'eye'; }
+function cl01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+function mk(w, h) { var c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; }
 
-/* side view (ground robot, mast) */
-function sideShape(g, look, cx, cy, k, r) {
-  g.beginPath();
-  if (look === 'person') { g.arc(cx, cy - 34 * k, 7 * k, 0, 7); g.rect(cx - 8 * k, cy - 27 * k, 16 * k, 26 * k); g.rect(cx - 7 * k, cy - 2 * k, 5 * k, 20 * k); g.rect(cx + 2 * k, cy - 2 * k, 5 * k, 20 * k); }
-  else if (look === 'vehicle') { g.rect(cx - 44 * k, cy - 14 * k, 88 * k, 22 * k); g.rect(cx - 18 * k, cy - 30 * k, 36 * k, 17 * k); g.moveTo(cx - 20 * k, cy + 10 * k); g.arc(cx - 26 * k, cy + 10 * k, 8 * k, 0, 7); g.moveTo(cx + 34 * k, cy + 10 * k); g.arc(cx + 26 * k, cy + 10 * k, 8 * k, 0, 7); }
-  else if (look === 'heat') { g.arc(cx + 18 * k, cy - 22 * k, 7 * k, 0, 7); }
-  else if (look === 'animal') { g.ellipse(cx, cy, 20 * k, 9 * k, 0, 0, 7); g.moveTo(cx + 26 * k, cy - 6 * k); g.arc(cx + 22 * k, cy - 8 * k, 6 * k, 0, 7); g.rect(cx - 14 * k, cy + 6 * k, 4 * k, 12 * k); g.rect(cx + 10 * k, cy + 6 * k, 4 * k, 12 * k); }
-  else if (look === 'debris') { g.moveTo(cx - 40 * k, cy + 16 * k); g.lineTo(cx - 24 * k, cy - 6 * k); g.lineTo(cx - 6 * k, cy + 2 * k); g.lineTo(cx + 10 * k, cy - 14 * k); g.lineTo(cx + 36 * k, cy + 16 * k); g.closePath(); }
-  else if (look === 'metal') { g.rect(cx - 46 * k, cy - 20 * k, 92 * k, 10 * k); }
-  else { for (var i = 0; i < 5; i++) { var x = cx + (r() - 0.5) * 40 * k, y = cy + (r() - 0.5) * 24 * k; g.moveTo(x + 10 * k, y); g.arc(x, y, (5 + r() * 8) * k, 0, 7); } }
-  g.fill();
+/* ---------- paint: the same drawing code serves camera colours, thermal temperatures and the lidar mask ---------- */
+var CAM = { sky: '#9fc4e3', sky2: '#e4edf3', far: '#4e5f3c', grass: '#7c8752', grass2: '#99945f', dirt: '#8f7d5f', road: '#85857f',
+  treeD: '#3b4e2c', treeL: '#66804b', wall: '#8d837a', roof: '#6c6560', roof2: '#7f7871', field1: '#8e995b', field2: '#a99f6b',
+  skin: '#b88b6b', hair: '#2a2119', torso: '#535e40', legs: '#3a3f42', shoe: '#1c1c1c', pack: '#474c36',
+  body: '#5b6770', engine: '#5b6770', glass: '#1b242c', tyre: '#141414', rim: '#7c8083', light: '#e9e5d2', tail: '#8e1d1d', trim: '#1d1d1d', exhaust: '#2b2b2b',
+  fur: '#8b5c36', belly: '#c9a87f', nose: '#1a1a1a', box: '#8b8d8f', vent: '#3c3e40', grille: '#5c5f62',
+  rub1: '#8c8173', rub2: '#6e655b', rub3: '#a79b89', plank: '#7a5a3a', sheet: '#a8aeb3', sheet2: '#d8dde1' };
+var CARS = ['#5b6770', '#8f928e', '#2d3943', '#6e5b44', '#bdbeb9', '#5b3c37', '#3f4a36'];
+function temps(o) {
+  var mv = !!o.moving, hot = o.weather === 'heat';
+  return { sky: 0.03, sky2: 0.1, far: 0.24, grass: 0.28, grass2: 0.3, dirt: 0.33, road: 0.37, treeD: 0.21, treeL: 0.25, wall: 0.33, roof: 0.42, roof2: 0.45, field1: 0.29, field2: 0.32,
+    skin: 0.97, hair: 0.6, torso: 0.7, legs: 0.64, shoe: 0.45, pack: 0.4,
+    body: mv ? 0.37 : 0.33, engine: mv ? 0.93 : 0.55, glass: 0.13, tyre: mv ? 0.68 : 0.4, rim: mv ? 0.78 : 0.43, light: 0.48, tail: 0.48, trim: mv ? 0.55 : 0.38, exhaust: mv ? 1 : 0.6,
+    fur: 0.58, belly: 0.68, nose: 0.85, box: 0.55, vent: 0.97, grille: 0.86,
+    rub1: hot ? 0.7 : 0.34, rub2: hot ? 0.66 : 0.31, rub3: hot ? 0.72 : 0.36, plank: hot ? 0.6 : 0.33, sheet: hot ? 0.85 : 0.1, sheet2: hot ? 0.9 : 0.12 };
 }
-/* seen from above (drone); sq < 1 squashes for an oblique angle */
-function topShape(g, look, cx, cy, k, r, sq) {
-  g.beginPath();
-  if (look === 'person') { g.ellipse(cx, cy + 1 * k, 7 * k, 4 * k * sq, 0, 0, 7); g.moveTo(cx + 3.4 * k, cy - 2 * k * sq); g.arc(cx, cy - 2 * k * sq, 3.4 * k, 0, 7); }
-  else if (look === 'vehicle') { g.rect(cx - 10 * k, cy - 20 * k * sq, 20 * k, 40 * k * sq); }
-  else if (look === 'heat') { g.rect(cx - 3 * k, cy - 3 * k * sq, 6 * k, 6 * k * sq); }
-  else if (look === 'animal') { g.ellipse(cx, cy, 9 * k, 4 * k * sq, 0.3, 0, 7); g.moveTo(cx + 12 * k, cy - 2 * k); g.arc(cx + 10 * k, cy - 2 * k * sq, 2.5 * k, 0, 7); }
-  else if (look === 'debris') { g.moveTo(cx - 12 * k, cy + 6 * k * sq); g.lineTo(cx - 6 * k, cy - 8 * k * sq); g.lineTo(cx + 4 * k, cy - 4 * k * sq); g.lineTo(cx + 12 * k, cy - 9 * k * sq); g.lineTo(cx + 10 * k, cy + 8 * k * sq); g.closePath(); }
-  else if (look === 'metal') { g.rect(cx - 26 * k, cy - 14 * k * sq, 52 * k, 28 * k * sq); }
-  else { for (var i = 0; i < 4; i++) { var x = cx + (r() - 0.5) * 16 * k, y = cy + (r() - 0.5) * 10 * k; g.moveTo(x + 4 * k, y); g.arc(x, y, (2 + r() * 4) * k, 0, 7); } }
-  g.fill();
-}
-function geometry(mode, w, h) {
-  if (mode === 'mast') return { cx: w * 0.55, cy: h * 0.66, k: h / 240, top: false, sq: 1, horizon: 0.16 };
-  if (mode === 'oblique') return { cx: w * 0.52, cy: h * 0.62, k: h / 85, top: true, sq: 0.7, horizon: -1 };
-  if (mode === 'nadir') return { cx: w * 0.52, cy: h * 0.56, k: h / 190, top: true, sq: 1, horizon: -1 };
-  return { cx: w * 0.55, cy: h * 0.62, k: h / 170, top: false, sq: 1, horizon: 0.55 };
-}
-function drawTarget(g, look, G, r) { if (G.top) topShape(g, look, G.cx, G.cy, G.k, r, G.sq); else sideShape(g, look, G.cx, G.cy, G.k, r); }
-function shadow(g, look, G) {
-  if (look === 'unclear' || look === 'heat') return;
-  g.fillStyle = 'rgba(0,0,0,.28)'; g.beginPath();
-  if (G.top) { var s = look === 'vehicle' ? 1.5 : look === 'metal' ? 0 : 1; if (!s) return; g.ellipse(G.cx + 9 * G.k, G.cy + 7 * G.k, (look === 'vehicle' ? 12 : 8) * G.k, (look === 'vehicle' ? 22 : 4) * G.k * G.sq, 0.5, 0, 7); }
-  else g.ellipse(G.cx + 10 * G.k, G.cy + 20 * G.k, (look === 'vehicle' ? 50 : 16) * G.k, 5 * G.k, 0, 0, 7);
-  g.fill();
-}
-/* ground seen by a camera from each viewpoint */
-function cameraGround(g, w, h, mode, G, r, look) {
-  if (mode === 'eye' || mode === 'mast') {
-    var hz = h * G.horizon, sky = g.createLinearGradient(0, 0, 0, hz); sky.addColorStop(0, '#9cc3e6'); sky.addColorStop(1, '#dfe9f1'); g.fillStyle = sky; g.fillRect(0, 0, w, hz);
-    var gr = g.createLinearGradient(0, hz, 0, h); gr.addColorStop(0, '#a49a7a'); gr.addColorStop(1, '#7d7458'); g.fillStyle = gr; g.fillRect(0, hz, w, h - hz);
-    g.strokeStyle = 'rgba(60,50,30,.18)'; g.lineWidth = 1;
-    for (var i = -8; i <= 8; i++) { g.beginPath(); g.moveTo(w / 2 + i * 8, hz); g.lineTo(w / 2 + i * w * 0.25, h); g.stroke(); }
-    for (var j = 1; j < 8; j++) { var y = hz + (h - hz) * Math.pow(j / 8, 1.8); g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); }
-    if (look === 'heat' || look === 'metal') { g.fillStyle = '#6b5b6e'; g.fillRect(G.cx - 70 * G.k, G.cy - 20 * G.k, 140 * G.k, 60 * G.k); }
-    return;
-  }
-  g.fillStyle = '#8f8a66'; g.fillRect(0, 0, w, h);
-  for (var p = 0; p < 26; p++) { g.fillStyle = 'rgba(' + (110 + r() * 40 | 0) + ',' + (110 + r() * 40 | 0) + ',' + (70 + r() * 30 | 0) + ',.55)'; var pw = (40 + r() * 120) * (mode === 'nadir' ? 0.8 : 1.3), ph = (30 + r() * 80) * (mode === 'nadir' ? 0.8 : 0.9); g.fillRect(r() * w - 20, r() * h - 20, pw, ph); }
-  g.fillStyle = '#a8a8a0';
-  if (mode === 'nadir') { g.fillRect(0, h * 0.78, w, h * 0.06); g.fillRect(w * 0.2, 0, w * 0.05, h); }
-  else { g.beginPath(); g.moveTo(w * 0.05, h); g.lineTo(w * 0.42, 0); g.lineTo(w * 0.5, 0); g.lineTo(w * 0.25, h); g.closePath(); g.fill(); }
-  if (mode === 'oblique') { g.strokeStyle = 'rgba(40,40,20,.15)'; for (var q = 1; q < 6; q++) { var yy = h * Math.pow(q / 6, 1.4); g.beginPath(); g.moveTo(0, yy); g.lineTo(w, yy); g.stroke(); } }
-  if (look === 'heat' || look === 'metal') { g.fillStyle = '#6b5b6e'; var bw = (mode === 'nadir' ? 60 : 90) * G.k, bh = (mode === 'nadir' ? 44 : 60) * G.k * G.sq; g.fillRect(G.cx - bw / 2, G.cy - bh / 2, bw, bh); g.fillStyle = 'rgba(0,0,0,.25)'; g.fillRect(G.cx + bw / 2, G.cy - bh / 2 + 6, 10 * G.k, bh); }
-}
-function sensorView(cvs, o) {
-  var g = cvs.getContext('2d'), w = cvs.width, h = cvs.height, r = vrng(o.seed || 7), m = C.WEATHER[o.weather].m[o.sensor], blind = m < 0.3;
-  var q = Math.max(0.08, Math.min(1, (o.conf || 60) / 100)), look = o.look || 'unclear', mode = viewMode(o), G = geometry(mode, w, h), kk = h / 170;
-  g.save(); g.clearRect(0, 0, w, h);
-  if (o.sensor === 'camera') {
-    cameraGround(g, w, h, mode, G, r, look);
-    shadow(g, look, G);
-    g.fillStyle = look === 'metal' ? 'rgba(255,255,255,' + (0.5 + 0.5 * q) + ')' : look === 'vehicle' && G.top ? 'rgba(60,70,70,' + (0.35 + 0.65 * q) + ')' : 'rgba(40,40,40,' + (0.25 + 0.75 * q) + ')';
-    drawTarget(g, look, G, r);
-    if (look === 'vehicle' && G.top) { g.fillStyle = 'rgba(160,190,210,.8)'; g.fillRect(G.cx - 8 * G.k, G.cy - 15 * G.k * G.sq, 16 * G.k, 7 * G.k * G.sq); }
-    if (o.weather === 'rain') { g.strokeStyle = 'rgba(255,255,255,.55)'; g.lineWidth = 1; for (var i = 0; i < 160; i++) { var x = r() * w, y = r() * h; g.beginPath(); g.moveTo(x, y); g.lineTo(x - 4, y + 12); g.stroke(); } g.fillStyle = 'rgba(120,130,140,.35)'; g.fillRect(0, 0, w, h); }
-    if (o.weather === 'dust') { g.fillStyle = 'rgba(170,140,95,.86)'; g.fillRect(0, 0, w, h); }
-    if (o.weather === 'night') { g.fillStyle = 'rgba(0,0,8,.9)'; g.fillRect(0, 0, w, h); for (var j = 0; j < 900; j++) { g.fillStyle = 'rgba(255,255,255,' + r() * 0.18 + ')'; g.fillRect(r() * w, r() * h, 1.5, 1.5); } }
-  } else if (o.sensor === 'thermal') {
-    g.fillStyle = o.weather === 'heat' ? '#8a5a6a' : '#140a2a'; g.fillRect(0, 0, w, h);
-    if (G.top) { for (var p = 0; p < 14; p++) { g.fillStyle = 'rgba(70,40,110,' + (0.2 + r() * 0.3) + ')'; g.fillRect(r() * w, r() * h, 40 + r() * 100, 30 + r() * 60); } }
-    if (o.weather === 'heat') { for (var a = 0; a < 40; a++) { g.fillStyle = 'rgba(255,180,90,' + r() * 0.35 + ')'; g.beginPath(); g.arc(r() * w, r() * h, 8 + r() * 30, 0, 7); g.fill(); } }
-    if ((look === 'heat' || look === 'metal') && G.top) { g.fillStyle = '#2c1e48'; g.fillRect(G.cx - 40 * G.k, G.cy - 28 * G.k * G.sq, 80 * G.k, 56 * G.k * G.sq); }
-    var cool = look === 'debris' || look === 'metal', rad = (G.top ? 24 : 60) * G.k;
-    var hot = g.createRadialGradient(G.cx, G.cy - (G.top ? 0 : 10 * G.k), 1, G.cx, G.cy, rad); hot.addColorStop(0, cool ? '#3a3a70' : 'rgba(255,245,160,' + q + ')'); hot.addColorStop(1, cool ? '#26264f' : 'rgba(255,80,0,' + (0.4 + 0.5 * q) + ')');
-    g.fillStyle = hot; g.shadowColor = cool ? 'transparent' : '#ff9a00'; g.shadowBlur = 14 * q; drawTarget(g, look, G, r); g.shadowBlur = 0;
-    if (o.weather === 'rain' || o.weather === 'dust') { g.fillStyle = 'rgba(70,50,90,.55)'; g.fillRect(0, 0, w, h); }
-  } else if (o.sensor === 'lidar') {
-    g.fillStyle = '#05080c'; g.fillRect(0, 0, w, h);
-    var off = document.createElement('canvas'); off.width = w; off.height = h; var og = off.getContext('2d'); og.fillStyle = '#fff'; drawTarget(og, look, G, r);
-    if ((look === 'heat' || look === 'metal') && G.top) og.fillRect(G.cx - 40 * G.k, G.cy - 28 * G.k * G.sq, 80 * G.k, 56 * G.k * G.sq);
-    og.strokeStyle = '#fff'; og.lineWidth = 2;
-    if (mode === 'eye') og.fillRect(0, G.cy + 18 * G.k, w, 3);
-    else if (mode === 'mast') { for (var l = 1; l < 7; l++) { var yl = h * G.horizon + (h - h * G.horizon) * Math.pow(l / 7, 1.6); og.beginPath(); og.moveTo(0, yl); og.quadraticCurveTo(w / 2, yl + 8, w, yl); og.stroke(); } }
-    else { for (var ring = 1; ring < 9; ring++) { og.beginPath(); og.ellipse(w / 2, mode === 'nadir' ? h / 2 : h * 1.1, ring * w / 14, ring * w / 14 * (mode === 'nadir' ? 1 : 0.55), 0, 0, 7); og.stroke(); } }
-    var data = og.getImageData(0, 0, w, h).data, step = Math.max(3, Math.round(5 / q));
-    g.fillStyle = '#4fe3ff';
-    if (!blind) for (var yy = 0; yy < h; yy += step) for (var xx = (yy / step % 2) * step / 2; xx < w; xx += step) if (data[(yy * w + (xx | 0)) * 4 + 3] > 0 && r() < 0.35 + 0.6 * m) g.fillRect(xx, yy, 2, 2);
-    var noise = o.weather === 'rain' ? 380 : o.weather === 'dust' ? 900 : 25; for (var n = 0; n < noise; n++) { g.fillStyle = 'rgba(79,227,255,' + (0.3 + r() * 0.5) + ')'; g.fillRect(r() * w, r() * h * 0.9, 2, 2); }
-  } else if (o.sensor === 'radar') {
-    g.fillStyle = '#020d05'; g.fillRect(0, 0, w, h);
-    var R = h * 0.44, ox = h * 0.5, oy = h * 0.5; g.strokeStyle = 'rgba(80,255,120,.35)'; g.lineWidth = 1;
-    [0.33, 0.66, 1].forEach(function (f) { g.beginPath(); g.arc(ox, oy, R * f, 0, 7); g.stroke(); });
-    g.beginPath(); g.moveTo(ox - R, oy); g.lineTo(ox + R, oy); g.moveTo(ox, oy - R); g.lineTo(ox, oy + R); g.stroke();
-    var ang = r() * 6.28, dist = R * (0.35 + r() * 0.5), bx = ox + Math.cos(ang) * dist, by = oy + Math.sin(ang) * dist, size = (look === 'vehicle' || look === 'metal' ? 9 : look === 'unclear' ? 4 : 5) * (0.6 + q);
-    if (o.moving) for (var t = 1; t < 5; t++) { g.fillStyle = 'rgba(80,255,120,' + (0.35 - t * 0.07) + ')'; g.beginPath(); g.arc(bx - t * 6, by + t * 3, size * 0.8, 0, 7); g.fill(); }
-    g.fillStyle = 'rgba(120,255,150,' + (0.5 + 0.5 * q) + ')'; g.shadowColor = '#5f5'; g.shadowBlur = 10; g.beginPath(); g.arc(bx, by, size, 0, 7); g.fill(); g.shadowBlur = 0;
-    for (var c2 = 0; c2 < 14; c2++) { g.fillStyle = 'rgba(80,255,120,' + r() * 0.4 + ')'; var aa = r() * 6.28, dd = r() * R; g.fillRect(ox + Math.cos(aa) * dd, oy + Math.sin(aa) * dd, 2, 2); }
-    g.strokeStyle = 'rgba(120,255,150,.8)'; g.lineWidth = 2; g.beginPath(); g.moveTo(ox, oy); g.lineTo(ox + Math.cos(ang + 0.3) * R, oy + Math.sin(ang + 0.3) * R); g.stroke();
-    g.fillStyle = 'rgba(120,255,150,.9)'; g.font = (12 * kk) + 'px Arial'; g.fillText('echo at ~' + Math.round(dist / R * 120) + ' m', h + 10, oy);
+var TW = { clear: { bg: 0.28, gain: 1 }, night: { bg: 0.13, gain: 1.15 }, heat: { bg: 0.58, gain: 0.35 }, rain: { bg: 0.32, gain: 0.45 }, dust: { bg: 0.3, gain: 0.6 } };
+function hexRgb(hx) { var n = parseInt(hx.slice(1), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; }
+function painter(kind, o, r) {
+  var f;
+  if (kind === 'mask') f = function () { return '#fff'; };
+  else if (kind === 'camera') {
+    var pal = Object.assign({}, CAM), cache = {}; if (r) pal.body = pal.engine = CARS[Math.floor(r() * CARS.length)];
+    f = function (name, j) { var c = cache[name] || (cache[name] = hexRgb(pal[name] || '#888888')), s = 1 + (j || 0) * 0.35; return 'rgb(' + (cl01(c[0] / 255 * s) * 255 | 0) + ',' + (cl01(c[1] / 255 * s) * 255 | 0) + ',' + (cl01(c[2] / 255 * s) * 255 | 0) + ')'; };
   } else {
-    g.fillStyle = '#10101a'; g.fillRect(0, 0, w, h);
-    var mid = h * 0.5, noiseA = o.weather === 'rain' ? 0.9 : o.weather === 'night' ? 0.15 : 0.3, sig = blind ? 0.05 : q;
-    g.strokeStyle = '#ffd34d'; g.lineWidth = 1.5; g.beginPath();
-    for (var x3 = 0; x3 < w * 0.68; x3++) { var burst = (look === 'vehicle' ? Math.sin(x3 * 0.9) : (Math.floor(x3 / 14) % 3 === 0 ? Math.sin(x3 * 0.5) : 0)) * sig * h * 0.32; var yv = mid + burst + (r() - 0.5) * noiseA * h * 0.4; if (x3) g.lineTo(x3, yv); else g.moveTo(x3, yv); }
-    g.stroke();
-    var px = w * 0.84, py = mid, rr = h * 0.3, br = r() * 6.28; g.strokeStyle = '#666'; g.beginPath(); g.arc(px, py, rr, 0, 7); g.stroke();
-    g.fillStyle = 'rgba(255,211,77,.45)'; g.beginPath(); g.moveTo(px, py); g.arc(px, py, rr, br - 0.45, br + 0.45); g.closePath(); g.fill();
-    g.fillStyle = '#ccc'; g.font = (11 * kk) + 'px Arial'; g.fillText('direction', px - rr * 0.6, py + rr + 14 * kk);
+    var T = temps(o), wt = TW[o.weather] || TW.clear;
+    f = function (name, j) { var t = T[name] != null ? T[name] : 0.3; t = wt.bg + (t - 0.28) * wt.gain + (j || 0) * 0.04; var v = cl01(t) * 255 | 0; return 'rgb(' + v + ',' + v + ',' + v + ')'; };
   }
+  f.kind = kind; return f;
+}
+function clear(c) { return c.indexOf('rgb(') === 0 ? c.replace('rgb(', 'rgba(').replace(')', ',0)') : 'rgba(255,255,255,0)'; }
+
+/* ---------- drawing helpers (local metres, y up) ---------- */
+function poly(g, p) { g.beginPath(); g.moveTo(p[0][0], p[0][1]); for (var i = 1; i < p.length; i++) g.lineTo(p[i][0], p[i][1]); g.closePath(); }
+function ell(g, x, y, rx, ry, rot) { g.beginPath(); g.ellipse(x, y, Math.abs(rx), Math.abs(ry), rot || 0, 0, Math.PI * 2); }
+function fP(g, col, n, p, j) { g.fillStyle = col(n, j); poly(g, p); g.fill(); }
+function fE(g, col, n, x, y, rx, ry, rot, j) { g.fillStyle = col(n, j); ell(g, x, y, rx, ry, rot); g.fill(); }
+function limb(g, col, n, p, wd, j) { g.strokeStyle = col(n, j); g.lineWidth = wd; g.lineCap = 'round'; g.lineJoin = 'round'; g.beginPath(); g.moveTo(p[0][0], p[0][1]); for (var i = 1; i < p.length; i++) g.lineTo(p[i][0], p[i][1]); g.stroke(); }
+function rrect(g, x, y, w, h, r) { g.beginPath(); g.moveTo(x + r, y); g.lineTo(x + w - r, y); g.quadraticCurveTo(x + w, y, x + w, y + r); g.lineTo(x + w, y + h - r); g.quadraticCurveTo(x + w, y + h, x + w - r, y + h); g.lineTo(x + r, y + h); g.quadraticCurveTo(x, y + h, x, y + h - r); g.lineTo(x, y + r); g.quadraticCurveTo(x, y, x + r, y); g.closePath(); }
+function glow(g, col, n, x, y, rx, ry, a) { if (col.kind !== 'thermal') return; var c = col(n), gg = g.createRadialGradient(x, y, 0, x, y, rx); gg.addColorStop(0, c); gg.addColorStop(1, clear(c)); g.save(); g.globalAlpha = a; g.fillStyle = gg; g.translate(x, y); g.scale(1, ry / rx); g.translate(-x, -y); g.beginPath(); g.arc(x, y, rx, 0, Math.PI * 2); g.fill(); g.restore(); }
+
+/* ---------- targets, side view: origin at the ground under the target, x forward ---------- */
+function personSide(g, col) {
+  limb(g, col, 'torso', [[0.01, 1.41], [0.13, 1.16], [0.21, 0.95]], 0.085, -0.15);
+  fE(g, col, 'skin', 0.215, 0.93, 0.045, 0.05, 0, -0.1);
+  limb(g, col, 'legs', [[-0.02, 0.9], [-0.08, 0.5], [-0.19, 0.12]], 0.13, -0.15);
+  fE(g, col, 'shoe', -0.15, 0.06, 0.13, 0.05, 0.25);
+  limb(g, col, 'legs', [[0.03, 0.9], [0.13, 0.5], [0.2, 0.1]], 0.14);
+  fE(g, col, 'shoe', 0.27, 0.05, 0.13, 0.05);
+  rrect(g, -0.29, 1.0, 0.18, 0.43, 0.05); g.fillStyle = col('pack'); g.fill();
+  g.beginPath(); g.moveTo(-0.12, 0.88); g.bezierCurveTo(-0.17, 1.1, -0.16, 1.32, -0.1, 1.46); g.quadraticCurveTo(0, 1.53, 0.1, 1.46);
+  g.bezierCurveTo(0.15, 1.3, 0.15, 1.06, 0.12, 0.88); g.closePath(); g.fillStyle = col('torso'); g.fill();
+  fP(g, col, 'legs', [[-0.13, 0.86], [0.13, 0.86], [0.13, 0.92], [-0.13, 0.92]], -0.3);
+  fP(g, col, 'skin', [[-0.035, 1.46], [0.045, 1.46], [0.045, 1.55], [-0.035, 1.55]], -0.1);
+  fE(g, col, 'skin', 0.025, 1.645, 0.095, 0.115);
+  g.beginPath(); g.ellipse(0.0, 1.67, 0.12, 0.1, 0, 0.15, Math.PI - 0.05); g.closePath(); g.fillStyle = col('hair'); g.fill();
+  limb(g, col, 'torso', [[-0.03, 1.42], [-0.11, 1.14], [-0.06, 0.9]], 0.09);
+  fE(g, col, 'skin', -0.055, 0.88, 0.045, 0.05);
+}
+function vehicleSide(g, col, o) {
+  function arch(x0) { var p = [], r = 0.47; for (var a = Math.PI; a >= -1e-6; a -= Math.PI / 12) p.push([x0 + r * Math.cos(a), 0.34 + r * Math.sin(a)]); return p; }
+  var body = [[2.3, 0.3], [2.37, 0.58], [2.27, 0.86], [1.0, 0.99], [0.42, 1.5], [-1.55, 1.54], [-2.08, 1.13], [-2.33, 1.02], [-2.36, 0.36], [-2.12, 0.3]].concat(arch(-1.45), arch(1.45));
+  if (col.kind === 'thermal' && o.moving) glow(g, col, 'exhaust', -2.65, 0.35, 0.6, 0.25, 0.55);
+  poly(g, body); g.fillStyle = col('body'); g.fill();
+  g.save(); poly(g, body); g.clip();
+  var eg = g.createRadialGradient(1.75, 0.74, 0.05, 1.7, 0.72, 1.1); eg.addColorStop(0, col('engine')); eg.addColorStop(1, col('body')); g.fillStyle = eg; g.fillRect(0.6, 0.2, 1.9, 0.9);
+  g.fillStyle = col('body', -0.3); g.fillRect(-2.5, 0.26, 5, 0.17);
+  if (col.kind === 'camera') { var sh = g.createLinearGradient(0, 1.55, 0, 0.3); sh.addColorStop(0, 'rgba(255,255,255,.2)'); sh.addColorStop(0.45, 'rgba(255,255,255,0)'); sh.addColorStop(1, 'rgba(0,0,0,.25)'); g.fillStyle = sh; g.fillRect(-2.5, 0.2, 5, 1.4); }
+  g.restore();
+  fP(g, col, 'glass', [[0.86, 1.0], [0.4, 1.44], [-0.5, 1.47], [-0.5, 1.0]]);
+  fP(g, col, 'glass', [[-0.62, 1.0], [-0.62, 1.47], [-1.5, 1.49], [-1.98, 1.07]]);
+  if (col.kind === 'camera') { g.fillStyle = 'rgba(220,235,245,.25)'; poly(g, [[0.55, 1.0], [0.8, 1.0], [0.22, 1.45], [0.02, 1.46]]); g.fill(); poly(g, [[-0.95, 1.0], [-0.8, 1.0], [-1.12, 1.48], [-1.27, 1.48]]); g.fill(); }
+  g.strokeStyle = col('trim'); g.lineWidth = 0.025; g.beginPath(); g.moveTo(0.9, 0.44); g.lineTo(0.88, 0.99); g.moveTo(-0.56, 0.44); g.lineTo(-0.56, 1.0); g.moveTo(-1.99, 0.62); g.lineTo(-1.99, 1.05); g.stroke();
+  fP(g, col, 'trim', [[0.55, 0.85], [0.72, 0.85], [0.72, 0.81], [0.55, 0.81]]); fP(g, col, 'trim', [[-0.95, 0.85], [-0.78, 0.85], [-0.78, 0.81], [-0.95, 0.81]]);
+  fP(g, col, 'light', [[2.12, 0.8], [2.3, 0.79], [2.33, 0.66], [2.14, 0.68]]);
+  fP(g, col, 'tail', [[-2.35, 0.98], [-2.26, 0.98], [-2.26, 0.78], [-2.37, 0.78]]);
+  fP(g, col, 'trim', [[1.98, 0.28], [2.4, 0.28], [2.39, 0.44], [1.98, 0.44]]); fP(g, col, 'trim', [[-2.4, 0.28], [-2.0, 0.28], [-2.0, 0.44], [-2.39, 0.44]]);
+  fP(g, col, 'body', [[0.8, 1.01], [0.95, 1.13], [0.72, 1.15], [0.68, 1.03]], -0.25);
+  [-1.45, 1.45].forEach(function (x0) {
+    fE(g, col, 'tyre', x0, 0.34, 0.35, 0.35); fE(g, col, 'rim', x0, 0.34, 0.2, 0.2); fE(g, col, 'trim', x0, 0.34, 0.06, 0.06);
+    if (col.kind === 'camera') { g.strokeStyle = 'rgba(0,0,0,.4)'; g.lineWidth = 0.03; for (var s = 0; s < 5; s++) { var a = s * 1.2566; g.beginPath(); g.moveTo(x0, 0.34); g.lineTo(x0 + Math.cos(a) * 0.19, 0.34 + Math.sin(a) * 0.19); g.stroke(); } }
+  });
+  fE(g, col, 'exhaust', -2.3, 0.27, 0.07, 0.035);
+}
+function animalSide(g, col) {
+  [[[0.33, 0.56], [0.37, 0.28], [0.34, 0]], [[0.21, 0.56], [0.19, 0.28], [0.24, 0.01]], [[-0.3, 0.56], [-0.37, 0.3], [-0.31, 0]], [[-0.4, 0.56], [-0.43, 0.3], [-0.46, 0.02]]]
+    .forEach(function (p, i) { limb(g, col, 'fur', p, 0.055, i % 2 ? -0.2 : 0); });
+  fE(g, col, 'fur', 0, 0.67, 0.48, 0.19);
+  fE(g, col, 'belly', 0.02, 0.57, 0.36, 0.08);
+  fP(g, col, 'fur', [[0.28, 0.72], [0.46, 1.0], [0.57, 0.97], [0.46, 0.62]]);
+  fE(g, col, 'fur', 0.61, 1.0, 0.13, 0.065, -0.35);
+  fE(g, col, 'nose', 0.72, 0.955, 0.03, 0.025);
+  fP(g, col, 'fur', [[0.52, 1.04], [0.49, 1.16], [0.56, 1.07]], -0.15);
+  fE(g, col, 'belly', -0.49, 0.74, 0.05, 0.045);
+}
+function heatSide(g, col) {
+  glow(g, col, 'vent', 0, 0.85, 0.5, 0.3, 0.6);
+  fP(g, col, 'box', [[-0.5, 0], [0.5, 0], [0.5, 0.6], [-0.5, 0.6]]);
+  g.strokeStyle = col('vent'); g.lineWidth = 0.035; for (var y = 0.1; y < 0.52; y += 0.07) { g.beginPath(); g.moveTo(-0.42, y); g.lineTo(0.42, y); g.stroke(); }
+  fP(g, col, 'grille', [[-0.36, 0.6], [0.36, 0.6], [0.31, 0.7], [-0.31, 0.7]]);
+  fP(g, col, 'trim', [[-0.06, 0], [0.06, 0], [0.06, -0.05], [-0.06, -0.05]]);
+}
+function debrisSide(g, col, o, r) {
+  for (var i = 0; i < 10; i++) {
+    var x = (r() - 0.5) * 1.8, y = r() * 0.3 * (1 - Math.abs(x)), s = 0.18 + r() * 0.3, n = 5 + (r() * 3 | 0), p = [];
+    for (var a = 0; a < n; a++) { var an = a / n * 6.283, rad = s * (0.6 + r() * 0.5); p.push([x + Math.cos(an) * rad, Math.max(0, y + Math.sin(an) * rad * 0.7)]); }
+    fP(g, col, ['rub1', 'rub2', 'rub3'][i % 3], p, (r() - 0.5) * 0.5);
+  }
+  limb(g, col, 'plank', [[-0.9, 0.18], [0.55, 0.52]], 0.07); limb(g, col, 'plank', [[0.1, 0.05], [0.95, 0.38]], 0.06, -0.2);
+}
+function metalSide(g, col) {
+  var p = [[-2.6, 0], [2.6, 0], [2.1, 0.9], [-2.1, 0.9]]; fP(g, col, 'sheet', p);
+  g.save(); poly(g, p); g.clip(); g.strokeStyle = col('sheet2'); g.lineWidth = 0.06;
+  for (var x = -2.6; x <= 2.6; x += 0.2) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x * 0.81, 0.9); g.stroke(); }
+  if (col.kind === 'camera') { var hg = g.createLinearGradient(-2, 0, 2, 0.9); hg.addColorStop(0.35, 'rgba(255,255,255,0)'); hg.addColorStop(0.5, 'rgba(255,255,255,.8)'); hg.addColorStop(0.65, 'rgba(255,255,255,0)'); g.fillStyle = hg; g.fillRect(-3, 0, 6, 1); }
+  g.restore();
+}
+
+/* ---------- targets seen from above: origin at the centre, x forward ---------- */
+function personTop(g, col) {
+  fP(g, col, 'pack', [[-0.22, -0.15], [-0.08, -0.15], [-0.08, 0.15], [-0.22, 0.15]]);
+  fE(g, col, 'torso', 0, 0, 0.14, 0.26);
+  fE(g, col, 'torso', 0.06, 0.27, 0.12, 0.05, 0.3, -0.15); fE(g, col, 'torso', -0.04, -0.27, 0.12, 0.05, 0.2, -0.15);
+  fE(g, col, 'skin', 0.16, 0.31, 0.04, 0.04); fE(g, col, 'skin', -0.14, -0.3, 0.04, 0.04);
+  fE(g, col, 'hair', 0.03, 0, 0.1, 0.09);
+}
+function vehicleTop(g, col, o) {
+  if (col.kind === 'thermal' && o.moving) glow(g, col, 'exhaust', -2.7, 0.55, 0.7, 0.35, 0.5);
+  [[-1.45, -0.93], [-1.45, 0.93], [1.45, -0.93], [1.45, 0.93]].forEach(function (t) { fP(g, col, 'tyre', [[t[0] - 0.33, t[1] - 0.08], [t[0] + 0.33, t[1] - 0.08], [t[0] + 0.33, t[1] + 0.08], [t[0] - 0.33, t[1] + 0.08]]); });
+  rrect(g, -2.3, -0.92, 4.6, 1.84, 0.42); g.fillStyle = col('body'); g.fill();
+  g.save(); rrect(g, -2.3, -0.92, 4.6, 1.84, 0.42); g.clip();
+  var eg = g.createRadialGradient(1.65, 0, 0.05, 1.6, 0, 1.0); eg.addColorStop(0, col('engine')); eg.addColorStop(1, col('body')); g.fillStyle = eg; g.fillRect(0.6, -1, 1.8, 2);
+  g.restore();
+  fP(g, col, 'glass', [[0.98, -0.8], [0.98, 0.8], [0.36, 0.72], [0.36, -0.72]]);
+  rrect(g, -1.5, -0.74, 1.86, 1.48, 0.15); g.fillStyle = col('body', 0.12); g.fill();
+  fP(g, col, 'glass', [[-1.52, -0.72], [-1.52, 0.72], [-1.98, 0.66], [-1.98, -0.66]]);
+  fP(g, col, 'body', [[0.85, -0.9], [0.95, -1.06], [0.72, -1.06], [0.7, -0.9]], -0.25); fP(g, col, 'body', [[0.85, 0.9], [0.95, 1.06], [0.72, 1.06], [0.7, 0.9]], -0.25);
+  if (col.kind === 'camera') { g.strokeStyle = 'rgba(0,0,0,.25)'; g.lineWidth = 0.03; g.beginPath(); g.moveTo(2.1, -0.4); g.lineTo(1.0, -0.5); g.moveTo(2.1, 0.4); g.lineTo(1.0, 0.5); g.stroke(); g.fillStyle = 'rgba(220,235,245,.25)'; poly(g, [[0.9, -0.6], [0.9, -0.2], [0.45, -0.3], [0.45, -0.55]]); g.fill(); }
+  fE(g, col, 'exhaust', -2.3, 0.55, 0.06, 0.05);
+}
+function animalTop(g, col) { fE(g, col, 'fur', 0, 0, 0.5, 0.17); fE(g, col, 'fur', 0.5, 0, 0.12, 0.07, 0, -0.1); fE(g, col, 'fur', 0.66, 0, 0.12, 0.06); fE(g, col, 'nose', 0.77, 0, 0.025, 0.025); }
+function heatTop(g, col) {
+  glow(g, col, 'vent', 0, 0, 0.8, 0.8, 0.5);
+  fP(g, col, 'box', [[-0.55, -0.45], [0.55, -0.45], [0.55, 0.45], [-0.55, 0.45]]);
+  fE(g, col, 'vent', 0, 0, 0.33, 0.33); g.strokeStyle = col('grille'); g.lineWidth = 0.03;
+  for (var rr = 0.1; rr < 0.34; rr += 0.08) { g.beginPath(); g.arc(0, 0, rr, 0, Math.PI * 2); g.stroke(); }
+  g.beginPath(); g.moveTo(-0.33, 0); g.lineTo(0.33, 0); g.moveTo(0, -0.33); g.lineTo(0, 0.33); g.stroke();
+}
+function debrisTop(g, col, o, r) {
+  for (var i = 0; i < 14; i++) {
+    var x = (r() - 0.5) * 2.6, y = (r() - 0.5) * 1.8, s = 0.15 + r() * 0.35, n = 5 + (r() * 3 | 0), p = [];
+    for (var a = 0; a < n; a++) { var an = a / n * 6.283, rad = s * (0.6 + r() * 0.5); p.push([x + Math.cos(an) * rad, y + Math.sin(an) * rad]); }
+    fP(g, col, ['rub1', 'rub2', 'rub3'][i % 3], p, (r() - 0.5) * 0.5);
+  }
+  limb(g, col, 'plank', [[-1.1, -0.4], [0.7, 0.3]], 0.12);
+}
+function metalTop(g, col) {
+  var p = [[-3, -2], [3, -2], [3, 2], [-3, 2]]; fP(g, col, 'sheet', p);
+  g.save(); poly(g, p); g.clip(); g.strokeStyle = col('sheet2'); g.lineWidth = 0.07;
+  for (var x = -3; x <= 3; x += 0.2) { g.beginPath(); g.moveTo(x, -2); g.lineTo(x, 2); g.stroke(); }
+  if (col.kind === 'camera') { var hg = g.createLinearGradient(-3, -2, 3, 2); hg.addColorStop(0.4, 'rgba(255,255,255,0)'); hg.addColorStop(0.55, 'rgba(255,255,255,.85)'); hg.addColorStop(0.7, 'rgba(255,255,255,0)'); g.fillStyle = hg; g.fillRect(-3, -2, 6, 4); }
+  g.restore();
+}
+var SIDE = { person: personSide, unclear: personSide, vehicle: vehicleSide, animal: animalSide, heat: heatSide, debris: debrisSide, metal: metalSide };
+var TOP = { person: personTop, unclear: personTop, vehicle: vehicleTop, animal: animalTop, heat: heatTop, debris: debrisTop, metal: metalTop };
+var SZ = { vehicle: 0.72, metal: 0.8, debris: 0.9, heat: 1.3, animal: 1.1, person: 1, unclear: 1 };
+var HGT = { person: 1.2, unclear: 1.2, vehicle: 0.9, animal: 0.6, heat: 0.5, debris: 0.3, metal: 0.05 };
+
+/* ---------- layout and scenes ---------- */
+function layout(o, w, h, r) {
+  var mode = viewMode(o), look = SIDE[o.look] ? o.look : 'unclear', L = { mode: mode, w: w, h: h, look: look, flip: r() < 0.5 ? -1 : 1, s: SZ[look] };
+  L.side = mode === 'eye' || mode === 'mast' || (mode === 'oblique' && /person|vehicle|animal|unclear/.test(look));
+  if (mode === 'eye') { L.hz = h * (0.36 + r() * 0.08); L.k = h / (3.4 + r() * 2.4); L.sq = 1; }
+  else if (mode === 'mast') { L.hz = h * (0.1 + r() * 0.06); L.k = h / (6 + r() * 3); L.sq = 0.8; }
+  else if (mode === 'oblique') { L.hz = -1; L.k = h / (5 + r() * 2.5); L.sq = 0.72; }
+  else { L.hz = -1; L.k = h / (15 + r() * 8); L.sq = 1; }
+  if (L.side && (look === 'heat' || look === 'metal')) L.s *= mode === 'eye' ? 0.4 : 0.6;
+  L.cx = w * (0.3 + r() * 0.4);
+  L.gy = L.hz > 0 ? L.hz + (h - L.hz) * (0.5 + r() * 0.25) : h * (0.5 + r() * 0.2);
+  L.cy = L.side && (look === 'heat' || look === 'metal') ? L.gy - 2.8 * L.k * L.s * L.sq : L.gy;
+  L.ang = (r() - 0.5) * 0.8 + (r() < 0.5 ? 0 : Math.PI / 2);
+  return L;
+}
+function shadowCol(col, a) { return col.kind === 'camera' ? 'rgba(15,15,5,' + a + ')' : col.kind === 'thermal' ? 'rgba(0,0,0,' + a * 0.35 + ')' : 'rgba(0,0,0,0)'; }
+function buildingSide(g, L, col) {
+  var k = L.k * L.s, x0 = L.cx - 4 * k, x1 = L.cx + 4.5 * k, top = L.cy, bot = L.gy;
+  g.fillStyle = col('wall'); g.fillRect(x0, top, x1 - x0, bot - top);
+  g.fillStyle = col('wall', -0.35); for (var x = x0 + 0.8 * k; x < x1 - 1.2 * k; x += 2.2 * k) g.fillRect(x, top + (bot - top) * 0.3, 0.9 * k, (bot - top) * 0.35);
+  g.fillStyle = col('roof'); g.fillRect(x0 - 0.2 * k, top - 0.15 * k, x1 - x0 + 0.4 * k, 0.25 * k);
+}
+function buildingTop(g, L, col) {
+  var k = L.k * L.s; g.save(); g.translate(L.cx, L.cy); g.scale(1, L.sq); g.rotate(L.ang);
+  g.fillStyle = shadowCol(col, 0.4); g.fillRect(-5 * k + 1.2 * k, -3.5 * k + 0.9 * k, 10 * k, 7 * k);
+  g.fillStyle = col('roof'); g.fillRect(-5 * k, -3.5 * k, 10 * k, 7 * k); g.strokeStyle = col('roof2', 0.3); g.lineWidth = Math.max(1, 0.25 * k); g.strokeRect(-4.85 * k, -3.35 * k, 9.7 * k, 6.7 * k);
+  g.restore();
+}
+function sceneSide(g, L, col, r) {
+  var w = L.w, h = L.h, hz = L.hz, kk = h / 190;
+  var sk = g.createLinearGradient(0, 0, 0, hz); sk.addColorStop(0, col('sky')); sk.addColorStop(1, col('sky2')); g.fillStyle = sk; g.fillRect(0, 0, w, hz + 1);
+  g.fillStyle = col('far'); g.beginPath(); g.moveTo(0, hz + 1); for (var x = 0; x <= w + 6; x += 5) g.lineTo(x, hz - (5 + r() * 9 + Math.sin(x * 0.025) * 5) * kk); g.lineTo(w, hz + 1); g.closePath(); g.fill();
+  var gr = g.createLinearGradient(0, hz, 0, h); gr.addColorStop(0, col('grass', -0.2)); gr.addColorStop(1, col('grass', 0.12)); g.fillStyle = gr; g.fillRect(0, hz, w, h - hz);
+  var vx = w * (0.15 + r() * 0.7); g.fillStyle = col('dirt'); g.globalAlpha = 0.6; g.beginPath(); g.moveTo(vx - 1.5, hz); g.lineTo(vx + 1.5, hz); g.lineTo(vx + w * 0.32, h); g.lineTo(vx - w * 0.14, h); g.closePath(); g.fill(); g.globalAlpha = 1;
+  for (var i = 0; i < 1100; i++) {
+    var y = hz + Math.pow(r(), 0.75) * (h - hz), d = (y - hz) / (h - hz), x2 = r() * w, len = (1 + d * 8) * kk;
+    g.strokeStyle = col(r() < 0.5 ? 'grass' : 'grass2', (r() - 0.5) * 0.7); g.lineWidth = (0.5 + d * 1.2) * kk; g.beginPath(); g.moveTo(x2, y); g.lineTo(x2 + (r() - 0.5) * 2 * kk, y - len); g.stroke();
+  }
+  if (L.look === 'heat' || L.look === 'metal') buildingSide(g, L, col);
+}
+function sceneTop(g, L, col, r) {
+  var w = L.w, h = L.h, k = L.k;
+  g.fillStyle = col('grass'); g.fillRect(0, 0, w, h);
+  for (var p = 0; p < 5; p++) {
+    var fx = r() * w, fy = r() * h, fw = (25 + r() * 40) * k, fh = (15 + r() * 30) * k;
+    g.save(); g.translate(fx, fy); g.rotate((r() - 0.5) * 0.6); g.fillStyle = col(r() < 0.5 ? 'field1' : 'field2', (r() - 0.5) * 0.3); g.fillRect(-fw / 2, -fh / 2, fw, fh);
+    g.strokeStyle = col('field2', -0.35); g.globalAlpha = 0.25; g.lineWidth = Math.max(0.6, 0.15 * k); for (var s = -fw / 2; s < fw / 2; s += Math.max(2, 0.8 * k)) { g.beginPath(); g.moveTo(s, -fh / 2); g.lineTo(s, fh / 2); g.stroke(); }
+    g.globalAlpha = 1; g.restore();
+  }
+  for (var i = 0; i < 1500; i++) { g.fillStyle = col(r() < 0.5 ? 'grass' : 'grass2', (r() - 0.5) * 0.7); var s2 = 1 + r() * Math.min(2.5, 0.06 * k); g.fillRect(r() * w, r() * h, s2, s2); }
+  var veh = L.look === 'vehicle', rw = (veh ? 6 : 3.5) * k, off = veh ? 0 : (6 + r() * 6) * k * (r() < 0.5 ? -1 : 1);
+  g.save(); g.translate(L.cx, L.cy); g.scale(1, L.sq); g.rotate(L.ang);
+  g.fillStyle = col(veh ? 'road' : 'dirt'); g.fillRect(-w * 2, off - rw / 2, w * 4, rw);
+  if (col.kind === 'camera') { g.fillStyle = 'rgba(0,0,0,.12)'; g.fillRect(-w * 2, off - rw * 0.3, w * 4, rw * 0.1); g.fillRect(-w * 2, off + rw * 0.2, w * 4, rw * 0.1); }
+  g.restore();
+  for (var t = 0; t < 10; t++) {
+    var tx = r() * w, ty = r() * h, tr = (1.8 + r() * 2.2) * k; if (Math.hypot(tx - L.cx, (ty - L.cy) / L.sq) < 6 * k + tr) continue;
+    g.fillStyle = shadowCol(col, 0.35); ell(g, tx + tr * 0.6, ty + tr * 0.45 * L.sq, tr, tr * L.sq); g.fill();
+    var cg = g.createRadialGradient(tx - tr * 0.3, ty - tr * 0.35 * L.sq, tr * 0.1, tx, ty, tr); cg.addColorStop(0, col('treeL', 0.2)); cg.addColorStop(1, col('treeD', -0.1)); g.fillStyle = cg; ell(g, tx, ty, tr, tr * L.sq); g.fill();
+  }
+  if (L.look === 'heat' || L.look === 'metal') buildingTop(g, L, col);
+}
+
+/* ---------- target layer: target + shading + what partly hides it ---------- */
+function drawTarget(g, L, col, o, r) {
+  var k = L.k * L.s; g.save(); g.translate(L.cx, L.cy);
+  if (L.side) { g.scale(k * L.flip, -k * L.sq); SIDE[L.look](g, col, o, r); }
+  else { g.scale(1, L.sq); g.rotate(L.ang); g.scale(k, k); TOP[L.look](g, col, o, r); }
+  g.restore();
+}
+function alphaBox(g, w, h) {
+  var d = g.getImageData(0, 0, w, h).data, x0 = w, y0 = h, x1 = -1, y1 = -1;
+  for (var y = 0; y < h; y++) for (var x = 0; x < w; x++) if (d[(y * w + x) * 4 + 3] > 60) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  return x1 < 0 ? null : [x0, y0, x1, y1];
+}
+function bushes(g, L, col, r, amount) {
+  var k = L.k * L.s, n = 5 + (r() * 4 | 0), spread = L.look === 'vehicle' ? 4 : 1.4;
+  for (var i = 0; i < n; i++) {
+    var x = L.cx + (r() - 0.5) * spread * k, y = L.gy + r() * 0.15 * k, rad = (0.22 + r() * 0.3) * k * amount;
+    var gg = g.createRadialGradient(x - rad * 0.3, y - rad * 0.6, rad * 0.1, x, y - rad * 0.3, rad); gg.addColorStop(0, col('treeL', 0.15)); gg.addColorStop(1, col('treeD', -0.1));
+    g.fillStyle = gg; ell(g, x, y - rad * 0.35, rad, rad * 0.8 * L.sq); g.fill();
+  }
+}
+function crownOver(g, L, col, r) { var k = L.k, tr = 2.6 * k, x = L.cx + (r() - 0.5) * 1.5 * k, y = L.cy + (r() - 0.5) * 1.2 * k; var cg = g.createRadialGradient(x - tr * 0.3, y - tr * 0.3, tr * 0.1, x, y, tr); cg.addColorStop(0, col('treeL', 0.2)); cg.addColorStop(1, col('treeD', -0.1)); g.fillStyle = cg; ell(g, x, y, tr, tr * L.sq); g.fill(); }
+function targetLayer(w, h, L, col, o, seed) {
+  var T = mk(w, h), g = T.getContext('2d'); drawTarget(g, L, col, o, vrng(seed));
+  if (col.kind === 'camera') { g.globalCompositeOperation = 'source-atop'; var sg = g.createLinearGradient(L.cx - L.k, L.cy - 2 * L.k, L.cx + L.k, L.cy + 0.5 * L.k); sg.addColorStop(0, 'rgba(255,250,235,.14)'); sg.addColorStop(1, 'rgba(0,0,0,.25)'); g.fillStyle = sg; g.fillRect(0, 0, w, h); g.globalCompositeOperation = 'source-over'; }
+  var box = alphaBox(g, w, h), ro = vrng(seed + 5);
+  if (L.side && L.hz > 0 && (L.look === 'unclear' || (/person|vehicle|animal/.test(L.look) && ro() < 0.45))) bushes(g, L, col, ro, L.look === 'unclear' ? 1.8 : L.look === 'vehicle' ? 1.7 : 1);
+  if (!L.side && L.look === 'unclear') crownOver(g, L, col, ro);
+  return { T: T, box: box };
+}
+function castShadow(g, T, L, box, col) {
+  if (!box || col.kind === 'mask') return;
+  if (L.side) { if (L.look === 'heat' || L.look === 'metal') return; var bw = box[2] - box[0]; g.fillStyle = shadowCol(col, 0.38); ell(g, (box[0] + box[2]) / 2 + bw * 0.12, L.gy + 0.04 * L.k, bw * 0.58, Math.max(1.5, 0.13 * L.k * L.sq)); g.fill(); return; }
+  var hg = HGT[L.look] || 0.5, dx = 0.8 * L.k * L.s * hg, dy = 0.55 * L.k * L.s * hg * L.sq, S = mk(L.w, L.h), sg = S.getContext('2d');
+  sg.drawImage(T, 0, 0); sg.globalCompositeOperation = 'source-in'; sg.fillStyle = shadowCol(col, 0.42); sg.fillRect(0, 0, L.w, L.h); g.drawImage(S, dx, dy);
+}
+
+/* ---------- sensor effects ---------- */
+function degrade(dst, src, f, noise, r) {
+  var w = dst.width, h = dst.height, lw = Math.max(16, Math.round(w * f)), lh = Math.max(8, Math.round(h * f)), lo = mk(lw, lh), lg = lo.getContext('2d');
+  lg.imageSmoothingEnabled = true; lg.imageSmoothingQuality = 'high'; lg.drawImage(src, 0, 0, lw, lh);
+  if (noise > 0) { var id = lg.getImageData(0, 0, lw, lh), d = id.data; for (var i = 0; i < d.length; i += 4) { var n = (r() - 0.5) * noise * 2; d[i] += n + (r() - 0.5) * noise * 0.4; d[i + 1] += n; d[i + 2] += n + (r() - 0.5) * noise * 0.4; } lg.putImageData(id, 0, 0); }
+  var g = dst.getContext('2d'); g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high'; g.drawImage(lo, 0, 0, w, h);
+}
+var LABEL = { camera: { person: 'person', vehicle: 'vehicle', animal: 'person', heat: 'object', debris: 'object', metal: 'vehicle', unclear: 'object' },
+              thermal: { person: 'person', vehicle: 'vehicle', animal: 'person', heat: 'hot spot', debris: 'object', metal: 'object', unclear: 'warm object' },
+              lidar: { person: 'person', vehicle: 'vehicle', animal: 'object', heat: 'object', debris: 'object', metal: 'object', unclear: 'object' } };
+function detBox(g, box, text, color, kk) {
+  if (!box) return; var w = g.canvas.width, pad = 3, x = box[0] - pad, y = box[1] - pad, bw = box[2] - box[0] + 2 * pad, bh = box[3] - box[1] + 2 * pad;
+  g.strokeStyle = color; g.lineWidth = 1.6; g.strokeRect(x + 0.5, y + 0.5, bw, bh);
+  g.font = 'bold ' + Math.round(10 * kk) + 'px Arial'; var tw = g.measureText(text).width + 8, lh = 14 * kk, ly = y - lh < 24 * kk ? y + bh + 1 : y - lh, lx = Math.min(Math.max(0, x), w - tw);
+  g.fillStyle = color; g.fillRect(lx, ly, tw, lh); g.fillStyle = '#000'; g.fillText(text, lx + 4, ly + lh - 3.5 * kk);
+}
+function reticle(g, w, h) { g.strokeStyle = 'rgba(255,255,255,.45)'; g.lineWidth = 1; var cx = w / 2, cy = h / 2 + 8, s = 10; g.beginPath(); g.moveTo(cx - s, cy); g.lineTo(cx - 3, cy); g.moveTo(cx + 3, cy); g.lineTo(cx + s, cy); g.moveTo(cx, cy - s); g.lineTo(cx, cy - 3); g.moveTo(cx, cy + 3); g.lineTo(cx, cy + s); g.stroke(); }
+
+function renderImage(cv, o, L, seed, q, blind, kk) {
+  var w = cv.width, h = cv.height, th = o.sensor === 'thermal', col = painter(th ? 'thermal' : 'camera', o, vrng(seed + 3)), rs = vrng(seed + 1), rw = vrng(seed + 7);
+  var S = mk(w, h), g = S.getContext('2d');
+  if (L.hz > 0) sceneSide(g, L, col, rs); else sceneTop(g, L, col, rs);
+  var TL = targetLayer(w, h, L, col, o, seed + 2);
+  castShadow(g, TL.T, L, TL.box, col);
+  if (!th && o.moving) { var sx = L.side ? L.k * 0.1 * L.flip : 0; g.globalAlpha = 0.22; g.drawImage(TL.T, -sx, 0); g.drawImage(TL.T, -2 * sx, 0); g.globalAlpha = 1; }
+  g.drawImage(TL.T, 0, 0);
+  if (!th) {
+    if (o.weather === 'rain') { g.fillStyle = 'rgba(105,115,125,.42)'; g.fillRect(0, 0, w, h); g.strokeStyle = 'rgba(235,240,245,.45)'; g.lineWidth = 1; for (var i = 0; i < 220; i++) { var x = rw() * w, y = rw() * h; g.beginPath(); g.moveTo(x, y); g.lineTo(x - 3, y + 11 * kk); g.stroke(); } for (var dd = 0; dd < 10; dd++) { var dx = rw() * w, dy = rw() * h, dr = (4 + rw() * 9) * kk, lg = g.createRadialGradient(dx - dr * 0.3, dy - dr * 0.3, 0, dx, dy, dr); lg.addColorStop(0, 'rgba(255,255,255,.35)'); lg.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = lg; g.beginPath(); g.arc(dx, dy, dr, 0, 7); g.fill(); } }
+    if (o.weather === 'dust') { var dg = g.createLinearGradient(0, 0, w, h); dg.addColorStop(0, 'rgba(176,144,100,.88)'); dg.addColorStop(1, 'rgba(150,120,82,.8)'); g.fillStyle = dg; g.fillRect(0, 0, w, h); }
+    if (o.weather === 'night') { g.fillStyle = 'rgba(2,4,12,.9)'; g.fillRect(0, 0, w, h); }
+    if (o.weather === 'heat') { g.fillStyle = 'rgba(255,248,230,.1)'; g.fillRect(0, 0, w, h); }
+  } else {
+    if (o.weather === 'rain') { g.strokeStyle = 'rgba(255,255,255,.07)'; for (var j = 0; j < 160; j++) { var x3 = rw() * w, y3 = rw() * h; g.beginPath(); g.moveTo(x3, y3); g.lineTo(x3 - 3, y3 + 10 * kk); g.stroke(); } }
+    if (o.weather === 'dust') { g.fillStyle = 'rgba(120,120,120,.28)'; g.fillRect(0, 0, w, h); }
+  }
+  var f = th ? 0.2 + 0.18 * q : (0.28 + 0.72 * q) * (L.look === 'unclear' ? 0.6 : 1), noise = th ? 8 + (1 - q) * 14 : 5 + (1 - q) * 18 + (o.weather === 'night' ? 55 : 0);
+  degrade(cv, S, f, noise, rw);
+  var cg = cv.getContext('2d');
+  if (th) { var bl = mk(w * 0.06, h * 0.06); bl.getContext('2d').drawImage(S, 0, 0, bl.width, bl.height); cg.save(); cg.globalCompositeOperation = 'screen'; cg.globalAlpha = 0.22; cg.imageSmoothingEnabled = true; cg.drawImage(bl, 0, 0, w, h); cg.restore(); }
+  var vg = cg.createRadialGradient(w / 2, h / 2, h * 0.35, w / 2, h / 2, w * 0.7); vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,.35)'); cg.fillStyle = vg; cg.fillRect(0, 0, w, h);
+  if (L.mode === 'nadir' || L.mode === 'oblique') reticle(cg, w, h);
+  if (!blind && o.conf != null) detBox(cg, TL.box, LABEL[th ? 'thermal' : 'camera'][L.look] + ' ' + (o.conf / 100).toFixed(2), th ? '#ffd23f' : '#3cff6e', kk);
+  if (th) { cg.fillStyle = 'rgba(255,255,255,.75)'; cg.font = Math.round(9 * kk) + 'px Arial'; cg.fillText('WHITE HOT', w - 64 * kk, h - 8 * kk); var sb = cg.createLinearGradient(0, 0, 0, 60 * kk); sb.addColorStop(0, '#fff'); sb.addColorStop(1, '#000'); cg.fillStyle = sb; cg.fillRect(w - 12 * kk, 30 * kk, 6 * kk, 60 * kk); }
+}
+function turbo(v) { v = cl01(v); return 'hsl(' + Math.round((1 - v) * 240) + ',95%,' + Math.round(45 + 15 * v) + '%)'; }
+function renderLidar(cv, o, L, seed, q, m, blind, kk) {
+  var w = cv.width, h = cv.height, g = cv.getContext('2d'), r = vrng(seed + 9);
+  g.fillStyle = '#03070b'; g.fillRect(0, 0, w, h);
+  var mask = painter('mask'), M = targetLayer(w, h, L, mask, o, seed + 2), md = M.T.getContext('2d').getImageData(0, 0, w, h).data, bd = null;
+  if (L.look === 'heat' || L.look === 'metal') { var B = mk(w, h), bg = B.getContext('2d'); if (L.side) buildingSide(bg, L, mask); else buildingTop(bg, L, mask); bd = bg.getImageData(0, 0, w, h).data; }
+  var keep = blind ? 0.04 : 0.25 + 0.7 * Math.min(1, m), dx = Math.max(2, 3.4 - q * 1.4);
+  function near(y) { return L.hz > 0 ? cl01((y - L.hz) / (h - L.hz)) : 0; }
+  var rows = L.hz > 0 ? Math.round(18 + 12 * q) : Math.round(28 + 18 * q), sp = h / rows;
+  for (var yy = sp / 2; yy < h; yy += sp) for (var xx = r() * dx; xx < w; xx += dx) {
+    var y = L.hz > 0 ? yy : yy + Math.sin(xx * 0.02 + yy * 0.1) * 2, i = ((Math.round(y) * w) + Math.round(xx)) * 4, v = -1;
+    if (y < 0 || y >= h) continue;
+    if (md[i + 3] > 60) v = L.hz > 0 ? 0.42 + 0.55 * cl01((L.gy - y) / (1.9 * L.k * L.s * L.sq)) : 0.8 + r() * 0.1;
+    else if (bd && bd[i + 3] > 60) v = L.hz > 0 ? 0.55 : 0.5;
+    else if (L.hz > 0) { if (y > L.hz) v = 0.05 + 0.2 * near(y); else if (y > L.hz - 13 * kk && r() < 0.35) v = 0.3; }
+    else v = 0.12 + r() * 0.05;
+    if (v < 0 || r() > keep) continue;
+    g.fillStyle = turbo(v); g.fillRect(xx, y + (r() - 0.5), 1.7, 1.7);
+  }
+  var noise = o.weather === 'rain' ? 320 : o.weather === 'dust' ? 950 : 20;
+  for (var n = 0; n < noise; n++) { var nx = r() * w, ny = 22 * kk + r() * (h - 22 * kk); g.fillStyle = turbo(0.85 + r() * 0.15); g.fillRect(nx, ny, 1.7, 1.7); }
+  if (!blind && o.conf != null && M.box) { g.setLineDash([4, 3]); detBox(g, M.box, LABEL.lidar[L.look] + ' ' + (o.conf / 100).toFixed(2), '#ff5ce0', kk); g.setLineDash([]); }
+  g.fillStyle = 'rgba(255,255,255,.7)'; g.font = Math.round(9 * kk) + 'px Arial'; g.fillText('colour = height (blue ground, red high)', 8, h - 6 * kk);
+}
+function renderRadar(cv, o, seed, q, blind, kk) {
+  var g = cv.getContext('2d'), w = cv.width, h = cv.height, r = vrng(seed + 3), look = o.look;
+  g.fillStyle = '#010a04'; g.fillRect(0, 0, w, h);
+  var R = h * 0.42, ox = h * 0.5, oy = h * 0.54, bgG = g.createRadialGradient(ox, oy, 0, ox, oy, R); bgG.addColorStop(0, '#07301a'); bgG.addColorStop(1, '#021409'); g.fillStyle = bgG; g.beginPath(); g.arc(ox, oy, R, 0, 7); g.fill();
+  var ang = r() * 6.283, dist = R * (0.35 + r() * 0.5), sweep = ang + 0.35;
+  for (var s = 0; s < 40; s++) { g.fillStyle = 'rgba(70,255,120,' + (0.14 * (1 - s / 40)) + ')'; g.beginPath(); g.moveTo(ox, oy); g.arc(ox, oy, R, sweep - (s + 1) * 0.03, sweep - s * 0.03); g.closePath(); g.fill(); }
+  var nClut = 70 + (o.weather === 'rain' ? 280 : 0);
+  for (var c = 0; c < nClut; c++) { var a = r() * 6.283, d = Math.pow(r(), c < 70 ? 2.4 : 1) * R, sz = 1 + r() * 2; g.fillStyle = 'rgba(90,255,130,' + (0.12 + r() * 0.35) + ')'; g.fillRect(ox + Math.cos(a) * d, oy + Math.sin(a) * d, sz, sz); }
+  g.strokeStyle = 'rgba(80,255,120,.3)'; g.lineWidth = 1; g.font = Math.round(9 * kk) + 'px Arial';
+  [1 / 3, 2 / 3, 1].forEach(function (f, i) { g.beginPath(); g.arc(ox, oy, R * f, 0, 7); g.stroke(); g.fillStyle = 'rgba(120,255,150,.6)'; g.fillText((i + 1) * 40 + ' m', ox + 3, oy - R * f + 10 * kk); });
+  g.beginPath(); for (var b = 0; b < 12; b++) { g.moveTo(ox, oy); g.lineTo(ox + Math.cos(b * 0.5236) * R, oy + Math.sin(b * 0.5236) * R); } g.strokeStyle = 'rgba(80,255,120,.1)'; g.stroke();
+  var big = look === 'vehicle' || look === 'metal' ? 1.8 : look === 'person' ? 1 : 0.7, span = 0.05 + (1 - q) * 0.08, thick = (2.5 + 3 * big * (0.5 + q)) * kk;
+  if (!blind) {
+    if (o.moving) for (var t = 1; t <= 5; t++) { var a2 = ang - t * 0.045, d2 = dist + t * 3 * kk; g.fillStyle = 'rgba(80,255,120,' + (0.3 - t * 0.05) + ')'; g.beginPath(); g.arc(ox + Math.cos(a2) * d2, oy + Math.sin(a2) * d2, thick * 0.4, 0, 7); g.fill(); }
+    g.save(); g.strokeStyle = 'rgba(175,255,195,' + (0.45 + 0.55 * q) + ')'; g.lineWidth = thick; g.lineCap = 'round'; g.shadowColor = '#5f5'; g.shadowBlur = 8 * q; g.beginPath(); g.arc(ox, oy, dist, ang - span, ang + span); g.stroke(); g.restore();
+  }
+  g.strokeStyle = 'rgba(150,255,170,.9)'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(ox, oy); g.lineTo(ox + Math.cos(sweep) * R, oy + Math.sin(sweep) * R); g.stroke();
+  var px = h * 1.02, pw = Math.max(60, w - px - 10);
+  g.fillStyle = 'rgba(150,255,170,.95)'; g.font = 'bold ' + Math.round(11 * kk) + 'px Arial'; g.fillText('TRACK', px, 40 * kk); g.font = Math.round(11 * kk) + 'px Arial';
+  g.fillText('range ~' + Math.round(dist / R * 120) + ' m', px, 56 * kk); g.fillText('bearing ' + ((Math.round(ang * 57.3) + 450) % 360) + '°', px, 70 * kk); g.fillText(o.moving ? 'moving' : 'not moving', px, 84 * kk);
+  var dy0 = 96 * kk, dh = 44 * kk, peak = o.moving ? 0.72 + r() * 0.18 : 0.5;
+  g.strokeStyle = 'rgba(80,255,120,.35)'; g.strokeRect(px, dy0, pw, dh); g.beginPath();
+  for (var xx = 0; xx <= pw; xx += 2) { var fr = xx / pw, yv = Math.min(1, (blind ? 0 : Math.exp(-Math.pow((fr - peak) / 0.03, 2)) * q) + Math.exp(-Math.pow((fr - 0.5) / 0.02, 2)) * 0.45 + r() * 0.12); if (xx) g.lineTo(px + xx, dy0 + dh - yv * dh * 0.92); else g.moveTo(px, dy0 + dh - yv * dh * 0.92); }
+  g.strokeStyle = 'rgba(150,255,170,.9)'; g.stroke(); g.fillStyle = 'rgba(150,255,170,.8)'; g.font = Math.round(9 * kk) + 'px Arial'; g.fillText('Doppler: still ← → fast', px, dy0 + dh + 11 * kk);
+}
+function magma(v) { v = cl01(v); var rr = cl01(v * 1.5) * 255, gg = cl01((v - 0.4) * 1.7) * 255, bb = Math.min(255, cl01(v < 0.45 ? v * 1.3 : 1.05 - v) * 190 + cl01(v - 0.85) * 400); return 'rgb(' + (rr | 0) + ',' + (gg | 0) + ',' + (bb | 0) + ')'; }
+function renderAcoustic(cv, o, seed, q, blind, kk) {
+  var g = cv.getContext('2d'), w = cv.width, h = cv.height, r = vrng(seed + 4), look = o.look;
+  g.fillStyle = '#07060c'; g.fillRect(0, 0, w, h);
+  var x0 = 26 * kk, y0 = 28 * kk, sw = w * 0.66 - x0, sh = h - y0 - 18 * kk, nx = 120, ny = 48, cw = sw / nx, ch = sh / ny;
+  var floor = o.weather === 'rain' ? 0.42 : 0.15, sig = blind ? 0.05 : 0.3 + 0.7 * q, f0 = 3 + r() * 2, ph = r() * 6;
+  for (var i = 0; i < nx; i++) for (var j = 0; j < ny; j++) {
+    var fr = j / ny, v = floor * (0.4 + r() * 0.9) * (1 - fr * 0.5) + (o.weather === 'rain' ? r() * 0.2 : 0) + (o.weather === 'dust' && fr < 0.15 ? 0.25 * r() : 0), s = 0;
+    if (look === 'vehicle') { for (var n = 1; n <= 7; n++) s += Math.exp(-Math.pow(j - (f0 + Math.sin(i * 0.05 + ph) * 0.5) * n, 2) / 0.8) * (1.1 - n * 0.12); if (fr < 0.15) s += 0.2; }
+    else if (look === 'person' || look === 'unclear') { if ((i + Math.round(ph * 3)) % 11 < 1.5) s += 0.75 * (1 - fr * 0.5); if (Math.floor((i + 7) / 17) % 3 === 1) s += Math.exp(-Math.pow(j - 11, 2) / 10) * 0.55 + Math.exp(-Math.pow(j - 21, 2) / 9) * 0.3; }
+    else if (look === 'animal') { if (r() < 0.07) s += 0.55 * (0.3 + fr); }
+    else if (look === 'heat') s += Math.exp(-Math.pow(j - 4, 2) / 0.5) * 0.9 + Math.exp(-Math.pow(j - 8, 2) / 0.5) * 0.45;
+    else if (r() < 0.02) s += 0.45;
+    g.fillStyle = magma(v + s * sig); g.fillRect(x0 + i * cw, y0 + sh - (j + 1) * ch, cw + 0.6, ch + 0.6);
+  }
+  g.fillStyle = '#bbb'; g.font = Math.round(9 * kk) + 'px Arial'; g.fillText('2 kHz', 2, y0 + 8 * kk); g.fillText('0', x0 - 10 * kk, y0 + sh); g.fillText('time → (last 10 s)', x0, h - 5 * kk); g.fillText('pitch', 2, y0 + sh / 2);
+  var px = w * 0.835, py = h * 0.56, rr = Math.min(h * 0.3, w * 0.13), br = r() * 6.283, wd = 0.22 + (1 - q) * 0.6;
+  g.strokeStyle = '#666'; g.lineWidth = 1; g.beginPath(); g.arc(px, py, rr, 0, 7); g.stroke();
+  for (var t = 0; t < 12; t++) { var a = t * 0.5236; g.beginPath(); g.moveTo(px + Math.cos(a) * rr * 0.88, py + Math.sin(a) * rr * 0.88); g.lineTo(px + Math.cos(a) * rr, py + Math.sin(a) * rr); g.stroke(); }
+  if (!blind) { g.fillStyle = 'rgba(255,211,77,.5)'; g.beginPath(); g.moveTo(px, py); g.arc(px, py, rr, br - wd, br + wd); g.closePath(); g.fill(); }
+  g.fillStyle = '#ccc'; g.fillText('N', px - 3, py - rr - 3); g.fillText('direction ±' + Math.round(wd * 57) + '°', px - rr, py + rr + 13 * kk);
+}
+
+function sensorView(cvs, o) {
+  var g = cvs.getContext('2d'), w = cvs.width, h = cvs.height, seed = (o.seed || 7) >>> 0, m = C.WEATHER[o.weather].m[o.sensor], blind = m < 0.3;
+  var q = Math.max(0.08, Math.min(1, (o.conf || 60) / 100)), kk = h / 170, L = layout(o, w, h, vrng(seed));
+  g.save(); g.clearRect(0, 0, w, h);
+  if (o.sensor === 'camera' || o.sensor === 'thermal') renderImage(cvs, o, L, seed, q, blind, kk);
+  else if (o.sensor === 'lidar') renderLidar(cvs, o, L, seed, q, m, blind, kk);
+  else if (o.sensor === 'radar') renderRadar(cvs, o, seed, q, blind, kk);
+  else renderAcoustic(cvs, o, seed, q, blind, kk);
   if (blind) { g.fillStyle = 'rgba(0,0,0,.55)'; g.fillRect(0, h - 30 * kk, w, 30 * kk); g.fillStyle = '#fff'; g.font = 'bold ' + (13 * kk) + 'px Arial'; g.fillText('Blinded by ' + C.WEATHER[o.weather].label.toLowerCase(), 8, h - 10 * kk); }
   g.fillStyle = 'rgba(0,0,0,.55)'; g.fillRect(0, 0, w, 22 * kk); g.fillStyle = '#fff'; g.font = 'bold ' + (12 * kk) + 'px Arial';
   var who = o.platform ? C.ASSETS[o.platform].name + (o.platform === 'drone' ? (o.alt === 'low' ? ' (low)' : ' (high)') : '') + ' · ' : '';
