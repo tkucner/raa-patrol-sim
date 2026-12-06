@@ -421,12 +421,12 @@ function opCard(v, r) {
     '<div class="btns"><button class="okb" data-now="assess" data-v="real" data-id="' + r.id + '">Real: send to command</button><button class="nob" data-now="assess" data-v="false" data-id="' + r.id + '">False</button></div></div>';
 }
 function cmdCard(v, r) {
-  var left = Math.max(0, r.cmdExp - v.sim.t), frac = left / (v.cfg.command.decideWithin || 40), canRe = r.asset !== 'mast' ? r.asset : 'drone';
+  var left = Math.max(0, r.cmdExp - v.sim.t), frac = left / (v.cfg.command.decideWithin || 40), canRe = r.asset !== 'mast' ? r.asset : 'drone', other = canRe === 'drone' ? 'ground' : 'drone', st = function (k) { return v.sim.assets.filter(function (x) { return x.kind === k; })[0] || {}; }, free = function (k) { var x = st(k); return x.alive && !x.charging && !x.goingHome && !x.halted && !x.returning; }, reBy = free(canRe) ? canRe : free(other) ? other : canRe;
   return '<div class="rep" data-hover="' + r.id + '" data-card="' + r.id + '"><div class="top"><span>' + esc(C.ASSETS[r.asset].name) + ' · ' + esc(C.SENSORS[r.sensor].name) + ' · ' + r.conf + '%</span><span class="verdict ' + r.verdict + '">' + (r.verdict === 'real' ? 'Operator: REAL' : 'Operator: FALSE') + '</span></div>' +
     '<div>Saw: <span class="saw">' + esc(r.desc || 'unclear') + '</span> · square <b>' + esc(r.square) + '</b>, ' + esc(placeText(r.x, r.y)) + '</div>' +
     (r.note ? '<div class="note">Operator note: ' + esc(r.note) + '</div>' : '') + '<div class="ev">' + evidence(v.sim.reports, r, v.sim.weather) + '</div>' +
     '<div class="note"><span class="left">' + Math.ceil(left) + ' s left</span></div><div class="bar' + (frac < 0.3 ? ' red' : '') + '"><i style="width:' + (frac * 100) + '%"></i></div>' +
-    '<div class="btns"><button class="okb" data-now="decide" data-v="confirmed" data-id="' + r.id + '">Confirm contact</button><button class="nob" data-now="decide" data-v="rejected" data-id="' + r.id + '">Dismiss</button><button class="chkb" data-now="decide" data-v="recheck" data-asset="' + canRe + '" data-id="' + r.id + '">Re-check (' + esc(C.ASSETS[canRe].name.toLowerCase()) + ')</button></div></div>';
+    '<div class="btns"><button class="okb" data-now="decide" data-v="confirmed" data-id="' + r.id + '">Confirm contact</button><button class="nob" data-now="decide" data-v="rejected" data-id="' + r.id + '">Dismiss</button><button class="chkb" data-now="decide" data-v="recheck" data-asset="' + reBy + '" data-id="' + r.id + '">Re-check (' + esc(C.ASSETS[reBy].name.toLowerCase()) + ')</button></div></div>';
 }
 var lastQ = '', lastLog = -1;
 function myQueue(v) {

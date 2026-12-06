@@ -89,7 +89,7 @@ function groupView(cl, g, role, full) {
     reps = S.reports.filter(r => r.status === 'open' || r.status === 'assessed' || r.status === 'confirmed' || recent.indexOf(r.id) >= 0);
   } else reps = S.reports;
   v.sim = { t: S.t, length: S.spec.length, done: S.done, weather: S.weather, commsDown: S.commsDown, events: full ? S.events : S.events.slice(-40),
-            assets: KINDS.map(k => { const st = S.assets[k]; return { kind: k, x: st.x + (truth ? 0 : st.off[0]), y: st.y + (truth ? 0 : st.off[1]), alive: st.alive, gpsLost: st.gpsLost, charging: !!st.charging, goingHome: !!st.goingHome, battery: st.battery ? Math.round(st.battery) : 0, cap: st.cap || 0, trail: (st.trail || []).map(p => truth ? [p[0], p[1]] : [p[2], p[3]]) }; }),
+            assets: KINDS.map(k => { const st = S.assets[k]; return { kind: k, x: st.x + (truth ? 0 : st.off[0]), y: st.y + (truth ? 0 : st.off[1]), alive: st.alive, gpsLost: st.gpsLost, charging: !!st.charging, goingHome: !!st.goingHome, halted: !!st.halted, returning: !!st.returning, battery: st.battery ? Math.round(st.battery) : 0, cap: st.cap || 0, trail: (st.trail || []).map(p => truth ? [p[0], p[1]] : [p[2], p[3]]) }; }),
             reports: reps.map(r => pubReport(r, truth)), map: mapString(S), nReports: S.reports.length, nFiltered: S.reports.filter(r => r.status === 'filtered').length, threshold: S.cfg.operator.filter };
   if (truth) { v.score = C.score(S); delete v.score.foundIds; v.found = C.score(S).foundIds; v.truth = truthList(S); }
   return v;
@@ -127,7 +127,7 @@ function act(cl, g, role, a) {
     case 'assess': if (!S || (!/^operator/.test(role) && role !== 'facilitator')) return 'Only operators assess reports.'; return C.assess(S, +a.id, a.verdict === 'real' ? 'real' : 'false', String(a.note || '').slice(0, 200), role) ? null : 'That report is no longer open.';
     case 'decide': {
       if (!S || (role !== 'commander' && role !== 'facilitator')) return 'Only the commander decides.';
-      if (a.decision === 'recheck') { const r = S.reports.find(x => x.id === +a.id); if (!r) return 'Unknown report.'; if (r.status !== 'assessed') return 'Already decided.'; if (!C.retask(S, a.asset || r.asset, r.x, r.y)) return 'That asset cannot re-check now.'; C.decide(S, +a.id, 'rejected'); S.reports.find(x => x.id === +a.id).recheck = true; return null; }
+      if (a.decision === 'recheck') { const r = S.reports.find(x => x.id === +a.id); if (!r) return 'Unknown report.'; if (r.status !== 'assessed') return 'Already decided.'; const rc = C.recheck(S, a.asset || r.asset, r.x, r.y); if (rc.error) return rc.error; C.decide(S, +a.id, 'rejected'); S.reports.find(x => x.id === +a.id).recheck = true; return null; }
       return C.decide(S, +a.id, a.decision === 'confirmed' ? 'confirmed' : 'rejected') ? null : 'Already decided.';
     }
     case 'text': if (a.key === 'op') g.texts.op = String(a.value).slice(0, 5000); else if (KINDS.indexOf(a.key) >= 0) g.texts.dir[a.key] = String(a.value).slice(0, 3000); else return 'Unknown text.'; return null;

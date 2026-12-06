@@ -492,8 +492,24 @@ function assess(S, id, verdict, note, by) {
   return false;
 }
 function cqueue(S) { return S.reports.filter(function (r) { return r.status === 'assessed'; }).sort(function (a, b) { return a.tAss - b.tAss; }); }
+/* why a robot cannot take a re-check order now ('' = it can) */
+function busyReason(S, st) {
+  if (!st || st.kind === 'mast') return 'cannot move';
+  if (!st.alive) return 'lost';
+  if (st.charging) return 'recharging, ready in ' + Math.max(1, Math.ceil(st.charging - S.t)) + ' s';
+  if (st.goingHome) return 'low battery, returning to recharge';
+  if (st.halted) return 'holding position';
+  if (st.returning) return 'returning to its start point';
+  return '';
+}
+/* commander's re-check: the preferred robot if it can go, otherwise the other mobile robot; returns {asset} or {error} */
+function recheck(S, pref, x, y) {
+  var order = [pref === 'ground' ? 'ground' : 'drone', pref === 'ground' ? 'drone' : 'ground'], why = [];
+  for (var i = 0; i < order.length; i++) { var st = S.assets[order[i]], b = busyReason(S, st); if (!b && retask(S, order[i], x, y)) return { asset: order[i] }; why.push(ASSETS[order[i]].name + ': ' + (b || 'busy')); }
+  return { error: 'No robot can re-check now. ' + why.join(' · ') + '.' };
+}
 function retask(S, asset, x, y) {
-  var st = S.assets[asset]; if (!st || !st.alive || st.landed || st.kind === 'mast' || st.halted || st.returning) return false;
+  var st = S.assets[asset]; if (busyReason(S, st)) return false;
   st.revisit = { x: clamp(x, 0, W - 1), y: clamp(y, 0, H - 1), arrived: st.kind !== 'drone', until: null, ordered: true };
   ev(S, st.name + ': ordered to re-check square ' + square(x, y) + '.'); return true;
 }
@@ -538,7 +554,7 @@ function logHash(S) { return hashStr(JSON.stringify(S.reports.map(function (r) {
 root.SimCore = { DET: DET, CLUT: CLUT, BASE: BASE, RECHARGE: RECHARGE, groundEndurance: groundEndurance, zonesCovered: zonesCovered, W: W, H: H, CELL_M: CELL_M, T: T, WORLD: WORLD, ZONES: ZONES, CONTACTS: CONTACTS, SENSORS: SENSORS, WEATHER: WEATHER, ASSETS: ASSETS, PRESETS: PRESETS,
   REVISIT: REVISIT, PAYLOAD: PAYLOAD, idx: idx, inb: inb, zoneOf: zoneOf, square: square, rating: rating, payloadOf: payloadOf, droneEndurance: droneEndurance,
   contactPos: contactPos, ROUTES: ROUTES, routeTemplate: routeTemplate, groundRoute: groundRoute, setThreshold: setThreshold, GSPEED: GSPEED, GDRAIN: GDRAIN, homeTime: homeTime, bfsRoad: bfsRoad, pathLength: pathLength, defaultPath: defaultPath, defaultConfig: defaultConfig,
-  applyPreset: applyPreset, roundSpec: roundSpec, validate: validate, createSim: createSim, step: step, decide: decide, assess: assess, cqueue: cqueue, retask: retask, queue: queue, score: score,
+  applyPreset: applyPreset, roundSpec: roundSpec, validate: validate, createSim: createSim, step: step, decide: decide, assess: assess, cqueue: cqueue, retask: retask, recheck: recheck, busyReason: busyReason, queue: queue, score: score,
   runHeadless: runHeadless, logHash: logHash, hashStr: hashStr };
 if (typeof module !== 'undefined' && module.exports) module.exports = root.SimCore;
 })(typeof window !== 'undefined' ? window : globalThis);
