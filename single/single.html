@@ -33,7 +33,8 @@ button{min-height:38px}
 .saw{font-style:italic}
 .checks{margin:4px 0 0 18px;padding:0}.checks li{margin:2px 0}
 main{display:flex;gap:12px;padding:12px;align-items:flex-start}
-#mapWrap{flex:1 1 auto;min-width:0}
+/* the map stays in view while the side column scrolls */
+#mapWrap{flex:1 1 auto;min-width:0;position:sticky;top:12px}
 #map{width:100%;height:auto;border:1px solid var(--line);border-radius:6px;display:block;touch-action:none}
 #side{flex:0 0 440px;max-width:440px}
 body.big #side{flex-basis:520px;max-width:520px}
@@ -79,7 +80,7 @@ th{background:var(--plum);color:#fff}
 .pill{display:inline-block;padding:1px 8px;border-radius:10px;background:var(--peach);font-size:.85em}
 #printArea{display:none}
 @media print{body>*:not(#printArea){display:none!important}#printArea{display:block!important}#printArea table{font-size:11pt}}
-@media (max-width:1100px){main{flex-direction:column}#side{max-width:none;flex-basis:auto;width:100%}}
+@media (max-width:1100px){main{flex-direction:column}#mapWrap{position:static}#map{width:100%!important}#side{max-width:none;flex-basis:auto;width:100%}}
 </style>
 </head>
 <body>
@@ -96,7 +97,7 @@ th{background:var(--plum);color:#fff}
 </header>
 <main>
   <div id="mapWrap">
-    <canvas id="map" width="960" height="640" aria-label="Map"></canvas>
+    <canvas id="map" style="width:min(100%, calc((100vh - 120px) * 1.5))" width="960" height="640" aria-label="Map"></canvas>
     <div id="mapBar" style="margin-top:6px"></div>
   </div>
   <div id="side"></div>
@@ -130,10 +131,10 @@ function $(id) { return document.getElementById(id); }
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
 function mmss(t) { t = Math.max(0, Math.floor(t)); return String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0'); }
 function msg(text, err) { var d = document.createElement('div'); d.className = 'msg' + (err ? ' err' : ''); d.textContent = text; document.body.appendChild(d); setTimeout(function () { d.remove(); }, err ? 4200 : 2600); }
-function save() { try { localStorage.setItem(STORE, JSON.stringify({ group: U.group, round: U.round, cfg: U.cfg, corrections: U.corrections, texts: U.texts, workload: U.workload, ov: U.ov, results: U.results, big: U.big })); } catch (e) { /* storage unavailable */ } }
-function load() { try { var s = JSON.parse(localStorage.getItem(STORE) || 'null'); if (s) { ['group', 'round', 'cfg', 'corrections', 'texts', 'workload', 'ov', 'results', 'big'].forEach(function (k) { if (s[k] != null) U[k] = s[k]; }); } } catch (e) { /* ignore */ } }
+function save() { try { localStorage.setItem(STORE, JSON.stringify({ group: U.group, round: U.round, cfg: U.cfg, corrections: U.corrections, texts: U.texts, workload: U.workload, ov: U.ov, results: U.results, big: U.big, lockR1: !!U.lockR1 })); } catch (e) { /* storage unavailable */ } }
+function load() { try { var s = JSON.parse(localStorage.getItem(STORE) || 'null'); if (s) { ['group', 'round', 'cfg', 'corrections', 'texts', 'workload', 'ov', 'results', 'big', 'lockR1'].forEach(function (k) { if (s[k] != null) U[k] = s[k]; }); } } catch (e) { /* ignore */ } }
 function spec() { return C.roundSpec(U.round, U.ov); }
-function locked() { return U.round === 1; }
+function locked() { return U.round === 1 && !!U.lockR1; }
 
 /* ---------- map drawing ---------- */
 var cv = $('map'), ctx = cv.getContext('2d'), terrainCache = {};
@@ -154,10 +155,12 @@ function drawGrid() {
   for (var y = 0; y <= H; y += 10) { ctx.beginPath(); ctx.moveTo(0, y * PX); ctx.lineTo(W * PX, y * PX); ctx.stroke(); }
   ctx.font = 'bold 12px Arial'; ctx.fillStyle = 'rgba(0,0,0,.55)';
   for (var i = 0; i < 6; i++) for (var j = 0; j < 4; j++) ctx.fillText('ABCDEF'.charAt(i) + (j + 1), i * 10 * PX + 4, j * 10 * PX + 14);
-  ctx.strokeStyle = 'rgba(69,0,77,.85)'; ctx.lineWidth = 3; ctx.setLineDash([10, 6]);
+  ctx.strokeStyle = 'rgba(69,0,77,.4)'; ctx.lineWidth = 1.5; ctx.setLineDash([8, 8]);
   ctx.beginPath(); ctx.moveTo(30 * PX, 0); ctx.lineTo(30 * PX, H * PX); ctx.moveTo(0, 20 * PX); ctx.lineTo(W * PX, 20 * PX); ctx.stroke(); ctx.setLineDash([]);
   ctx.font = 'bold 20px Arial'; ctx.fillStyle = 'rgba(69,0,77,.85)';
-  C.ZONES.forEach(function (z) { ctx.fillText(z.name, (z.x1 - 3.5) * PX, (z.y1 - 0.6) * PX); });
+  C.ZONES.forEach(function (z) { var left = z.x0 === 0, top = z.y0 === 0; ctx.textAlign = left ? 'left' : 'right';
+    ctx.fillText(z.name, (left ? z.x0 + 0.4 : z.x1 + 0.6) * PX, (top ? z.y0 + 3.6 : z.y1 + 0.4) * PX); });
+  ctx.textAlign = 'left';
 }
 function drawUnitMap() {
   var S = U.sim; ctx.fillStyle = '#9a9a9a'; ctx.fillRect(0, 0, W * PX, H * PX);
@@ -171,13 +174,18 @@ function drawPaths() {
     var a = U.cfg[k]; ctx.strokeStyle = ACOL[k]; ctx.fillStyle = ACOL[k]; ctx.lineWidth = k === U.sel && U.phase === 'setup' ? 4 : 2.5;
     if (k === 'mast') { if (a.pos) { ctx.fillRect((a.pos[0]) * PX - 2, (a.pos[1]) * PX - 2, PX + 4, PX + 4); ctx.fillStyle = '#fff'; ctx.font = 'bold 12px Arial'; ctx.fillText('M', a.pos[0] * PX + 3, a.pos[1] * PX + 12); } return; }
     var p = a.path || []; if (!p.length) return;
-    var pts = k === 'ground' ? (C.groundRoute(C.WORLD.brief, p).cells) : p.concat([p[0]]);
+    var gr = k === 'ground' ? C.groundRoute(C.WORLD.brief, p) : null, pts = gr ? gr.pts.concat(gr.loop ? [gr.pts[0]] : []).map(function (q) { return [q[0] - 0.5, q[1] - 0.5]; }) : p.concat([p[0]]);
     ctx.beginPath(); pts.forEach(function (q, i) { var X = (q[0] + 0.5) * PX, Y = (q[1] + 0.5) * PX; if (i) ctx.lineTo(X, Y); else ctx.moveTo(X, Y); }); ctx.stroke();
     p.forEach(function (q, i) { dot(q[0] + 0.5, q[1] + 0.5, 7, ACOL[k], '#fff'); ctx.fillStyle = '#fff'; ctx.font = 'bold 10px Arial'; ctx.fillText(String(i + 1), (q[0] + 0.5) * PX - 3, (q[1] + 0.5) * PX + 4); });
   });
 }
+function drawTrail(pts, col, w) {
+  for (var i = 1; i < pts.length; i++) { ctx.globalAlpha = 0.1 + 0.8 * i / pts.length; ctx.strokeStyle = col; ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(pts[i - 1][0] * PX, pts[i - 1][1] * PX); ctx.lineTo(pts[i][0] * PX, pts[i][1] * PX); ctx.stroke(); }
+  ctx.globalAlpha = 1;
+}
 function drawAssets(truth) {
   var S = U.sim; if (!S) return;
+  ctx.save(); ctx.lineCap = 'round'; KINDS.forEach(function (k) { var st = S.assets[k], tr = (st.trail || []).map(function (p) { return truth ? [p[0], p[1]] : [p[2], p[3]]; }); if (tr.length > 1) drawTrail(tr.concat([[truth ? st.x : st.x + st.off[0], truth ? st.y : st.y + st.off[1]]]), ACOL[k], 4); }); ctx.restore();
   KINDS.forEach(function (k) {
     var st = S.assets[k], x = truth ? st.x : st.x + st.off[0], y = truth ? st.y : st.y + st.off[1];
     var gone = !st.alive || !!st.charging;
@@ -201,6 +209,7 @@ function drawTruth() {
   var S = U.sim, t = S ? S.t : 0;
   C.WORLD.errors.forEach(function (e) { ctx.strokeStyle = '#B3261E'; ctx.lineWidth = 3; ctx.setLineDash([6, 4]); ctx.strokeRect(e.x * PX - 4, e.y * PX - 4, e.w * PX + 8, e.h * PX + 8); ctx.setLineDash([]); ctx.fillStyle = '#B3261E'; ctx.font = 'bold 12px Arial'; ctx.fillText(e.label, e.x * PX, (e.y + e.h) * PX + 16); });
   var sc = S ? C.score(S) : null;
+  ctx.save(); ctx.lineCap = 'round'; ctx.setLineDash([6, 5]); C.CONTACTS.forEach(function (c) { if (!c.speed) return; var pts = []; for (var tt = Math.max(0, t - 60); tt <= t; tt += 1) { var q = C.contactPos(c, tt); pts.push([q.x, q.y]); } drawTrail(pts, c.real ? '#B3261E' : '#D99216', 3); }); ctx.restore();
   C.CONTACTS.forEach(function (c) {
     var p = C.contactPos(c, t), found = sc && sc.foundIds.indexOf(c.id) >= 0;
     if (c.real) { dot(p.x, p.y, 10, found ? '#1B6E20' : '#B3261E', '#fff'); } else { ctx.fillStyle = '#D99216'; ctx.fillRect(p.x * PX - 8, p.y * PX - 8, 16, 16); }
@@ -262,6 +271,14 @@ function vendorTable(keys) {
   return '<table><tr><th>Sensor</th><th>Vendor score</th>' + ws.map(function (w) { return '<th>' + esc(C.WEATHER[w].label) + '</th>'; }).join('') + '</tr>' +
     keys.filter(Boolean).map(function (k) { return '<tr><td>' + esc(C.SENSORS[k].name) + '</td><td>' + C.SENSORS[k].vendor.toFixed(1) + ' / 5</td>' + ws.map(function (w) { var r = C.rating(C.WEATHER[w].m[k]); return '<td style="background:' + (r === 'good' ? '#F6ECF5' : r === 'weak' ? '#FFDBC4' : '#45004D;color:#fff') + '">' + r + '</td>'; }).join('') + '</tr>'; }).join('') + '</table>';
 }
+/* what altitude does to each sensor the drone carries (matches DRONE_ALT in the core) */
+var ALT_NOTE = {
+  camera: { high: 'Camera: a person is only a few pixels from high up, so found less often.', low: 'Camera: sharp, but sees less ground and is blocked by buildings.' },
+  thermal: { high: 'Thermal: low resolution, so from high up a person is a small warm blob; warm roofs give more false alarms.', low: 'Thermal: people show clearly as warm shapes, but it sees less ground.' },
+  lidar: { high: 'Lidar: points thin out with distance, so a person gets only a few points from high up.', low: 'Lidar: dense points and clear shapes, but over a small area.' },
+  radar: { high: 'Radar: a fixed chip looking down; from high up the echoes are weak, a person is barely detected. Blind within about 18 m.', low: 'Radar: a fixed chip looking forward and down; stronger echoes, but blind within about 20 m below and in front.' },
+  acoustic: { high: 'Acoustic: the drone\'s own rotor noise drowns out footsteps and voices at any height.', low: 'Acoustic: the drone\'s own rotor noise drowns out footsteps and voices at any height.' } };
+function altNotes(a) { var s = [a.primary, a.fallback].filter(function (x, i, A) { return x && ALT_NOTE[x] && A.indexOf(x) === i; }); return s.length ? '<div class="note">' + s.map(function (x) { return esc(ALT_NOTE[x][a.alt === 'high' ? 'high' : 'low']); }).join('<br>') + '</div>' : ''; }
 function assetPanel(k) {
   var a = U.cfg[k], dis = locked() ? ' disabled' : '', pay = C.payloadOf(a), z = U.cfg.command.zones[k];
   var h = '<div class="card"><h3>' + C.ASSETS[k].name + ' <span class="pill">suggested area ' + C.ZONES[z].name + '</span></h3>';
@@ -273,13 +290,15 @@ function assetPanel(k) {
     h += '<label class="row"><b>Patrol route</b> <select data-k="' + k + '" data-f="route">' + opt(C.ROUTES[k].concat([['custom', 'Custom (drawn on the map)']]), a.route || 'custom') + '</select></label>';
     h += '<label class="row">Speed <select data-k="' + k + '" data-f="speed"' + dis + '>' + opt([['slow', 'Slow (sees more)'], ['normal', 'Normal'], ['fast', 'Fast (covers more)']], a.speed) + '</select></label>';
     h += '<label class="row">On detection <select data-k="' + k + '" data-f="onDet"' + dis + '>' + opt([['carry', 'Carry on'], ['once', 'Revisit once'], ['three', 'Revisit three times'], ['orbit', 'Abandon pattern and orbit']], a.onDet) + '</select></label>';
-    if (k === 'drone') h += '<label class="row">Altitude <select data-k="' + k + '" data-f="alt"' + dis + '>' + opt([['low', 'Low (sharper, blocked by buildings)'], ['high', 'High (sees over, less sharp)']], a.alt) + '</select></label>';
+    if (k === 'drone') h += '<label class="row">Altitude <select data-k="' + k + '" data-f="alt"' + dis + '>' + opt([['low', 'Low (sharper, blocked by buildings)'], ['high', 'High (sees over, less sharp)']], a.alt) + '</select></label>' + altNotes(a);
     h += '<label class="row">If position is lost <select data-k="' + k + '" data-f="lostRule"' + dis + '>' + opt([['carry', 'Carry on and guess'], ['stop', 'Stop where it is'], ['return', 'Go back to start']], a.lostRule || 'carry') + '</select></label>';
-    var L = k === 'ground' ? Math.max(0, C.groundRoute(C.WORLD.brief, a.path || []).cells.length - 1) : C.pathLength(a.path || [], true), sp = C.ASSETS[k].speeds[a.speed], lap = L / sp;
+    var GR = k === 'ground' ? C.groundRoute(C.WORLD.brief, a.path || []) : null, L = GR ? GR.len : C.pathLength(a.path || [], true), lap = (GR ? GR.tlen : L) / C.ASSETS[k].speeds[a.speed];
     h += '<div>Patrol path: <b>' + (a.path || []).length + '</b> points · ' + Math.round(L * C.CELL_M) + ' m · lap ' + Math.round(lap) + ' s</div>';
+    if (GR && GR.len) { var offPct = Math.round(GR.off / GR.len * 100); h += '<div>Off-road: <b>' + offPct + '%</b> of the route' + (offPct ? ' · <span class="warn">slower and drains the battery faster</span>' : ' (all on roads)') + '</div>'; }
     var en = k === 'drone' ? C.droneEndurance(a) : C.groundEndurance(a), len = spec().length;
-    h += '<div>Battery: <b>' + en + ' s</b> of ' + (k === 'drone' ? 'flight' : 'driving') + ', then back to base and ' + C.RECHARGE + ' s to recharge.</div><div class="bar' + (en < len ? ' red' : '') + '"><i style="width:' + Math.min(100, en / len * 100) + '%"></i></div>' + (en < len ? '<div class="note">It will recharge during the ' + len + ' s mission. Heavier sensors, speed' + (k === 'drone' ? ' and flying high' : '') + ' drain it faster. Far routes cost more travel to base.</div>' : '');
-    if (k === 'ground') { var gr = C.groundRoute(C.WORLD.brief, a.path || []); if (gr.blocked) h += '<div class="warn">No road connects these points on the briefing map.</div>'; h += '<div class="note">The ground robot can only drive on roads. Clicks snap to the nearest road in its zone.</div>'; }
+    if (GR && GR.blen) en = Math.round(en * GR.tlen / GR.blen);
+    h += '<div>Battery: <b>' + en + ' s</b> of ' + (k === 'drone' ? 'flight' : 'driving') + ', then back to base and ' + C.RECHARGE + ' s to recharge.</div><div class="bar' + (en < len ? ' red' : '') + '"><i style="width:' + Math.min(100, en / len * 100) + '%"></i></div>' + (en < len ? '<div class="note">It will recharge during the ' + len + ' s mission. Heavier sensors, speed' + (k === 'drone' ? ' and flying high' : ' and driving off-road') + ' drain it faster. Far routes cost more travel to base.</div>' : '');
+    if (GR && GR.blocked) h += '<div class="warn">The route runs into a building or water at ' + C.square(GR.blockedAt[0], GR.blockedAt[1]) + '. The robot will turn back there.</div>';
     h += '<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap"><button data-act="undo" data-k="' + k + '">Remove last point</button><button data-act="clear" data-k="' + k + '">Clear path</button></div><div class="note">Pick a route above, or draw your own: click the map to add a point, drag a point to move it, click a point to remove it.</div>';
   } else {
     var ridge = a.pos && C.WORLD.brief[C.idx(a.pos[0], a.pos[1])] === T.RIDGE;
@@ -294,11 +313,12 @@ function assetPanel(k) {
   h += '</div><div class="card"><h3>Vendor cards</h3><div class="note">One overall score hides the conditions in which a sensor fails.</div>' + vendorTable([a.primary, a.fallback]) + '</div>';
   return h;
 }
+function thSlider(val, dis) { return '<label class="row"><span>Detector threshold</span><b class="thVal">' + val + '%</b></label><input type="range" class="th" min="0" max="90" step="5" value="' + val + '"' + (dis || '') + ' style="width:100%">'; }
 function operatorPanel() {
   var o = U.cfg.operator, dis = locked() ? ' disabled' : '';
   return '<div class="card"><h3>Operator station</h3>' +
     '<label class="row">Queue order <select data-k="operator" data-f="order"' + dis + '>' + opt([['oldest', 'Oldest first'], ['confidence', 'Highest confidence first'], ['newest', 'Newest first']], o.order) + '</select></label>' +
-    '<label class="row">Hide reports below <select data-k="operator" data-f="filter"' + dis + '>' + opt([[0, 'show everything'], [35, '35% confidence'], [50, '50% confidence']], o.filter) + '</select></label>' +
+    thSlider(o.filter, dis) + '<div class="note">The detector drops every report scored below this. You can change it during the mission.</div>' +
     '<label class="row">Report expires after <select data-k="operator" data-f="expiry"' + dis + '>' + opt([[14, '14 s'], [22, '22 s'], [35, '35 s']], o.expiry) + '</select></label>' +
     '<div class="note">During the mission you confirm or reject each report by hand. Reports you do not answer in time expire and cost points. Hidden reports are never seen.</div></div>' +
     '<div class="card"><h3>Before you confirm: four checks</h3><ol class="checks"><li><b>What did it see?</b> Does the description fit a real target?</li><li><b>Does another sensor agree?</b> Two different sensors near the same place is much stronger evidence.</li><li><b>Does it make sense there?</b> A vehicle in the marsh or a hot spot on a roof is suspicious.</li><li><b>Can this sensor be trusted right now?</b> Camera at night, thermal at midday, acoustic in rain: weak.</li></ol><div class="note">Confidence is the robot\'s own guess: use it to sort, not to decide. Confirming a false contact costs 20 points, letting a report expire costs 4, rejecting costs nothing, but a real contact nobody confirms earns nothing.</div></div>';
@@ -355,6 +375,7 @@ function missionSide() {
     '<span class="seg" id="speedSeg">' + [1, 2, 4].map(function (v) { return '<button data-speed="' + v + '">' + v + '×</button>'; }).join('') + '</span></div></div>' +
     '<div class="kpis" style="margin-bottom:10px"><div class="kpi"><b id="kWait">0</b>waiting</div><div class="kpi"><b id="kExp">0</b>expired</div><div class="kpi"><b id="kConf">0</b>confirmed</div></div>' +
     '<div class="card"><h3>Sensor view</h3><canvas id="sv" width="420" height="190" style="width:100%;border-radius:6px;display:block"></canvas><div class="note" id="svCap"></div><div class="note">Point at a report to see what its sensor returned.</div></div>' +
+    '<div class="card">' + thSlider(U.sim ? U.sim.cfg.operator.filter : U.cfg.operator.filter) + '<div class="note" id="thDropped"></div></div>' +
     '<div class="card"><h3>Operator queue</h3><div id="queue"></div><div class="note" id="qMore"></div></div>' +
     '<div class="card"><h3>Mission log</h3><div id="log"></div></div>';
 }
@@ -376,6 +397,7 @@ function updateMission() {
     el.querySelector('.left').textContent = Math.ceil(left) + ' s left'; bar.classList.toggle('red', frac < 0.3); bar.firstChild.style.width = (frac * 100) + '%';
   });
   $('qMore').textContent = q.length > 5 ? '+ ' + (q.length - 5) + ' more waiting' : '';
+  if ($('thDropped')) { var nf = S.reports.filter(function (r) { return r.status === 'filtered'; }).length; $('thDropped').textContent = 'Dropped by the threshold so far: ' + nf + ' report' + (nf === 1 ? '' : 's') + '.'; }
   drawMissionView();
   if (S.events.length !== lastLog) { $('log').innerHTML = S.events.slice().reverse().map(function (e) { return '<div' + (e.kind === 'warn' ? ' class="warn"' : '') + '>' + mmss(e.t) + ' ' + esc(e.text) + '</div>'; }).join(''); lastLog = S.events.length; }
 }
@@ -398,6 +420,7 @@ function gapSide() {
     var labels = ['How hard did you have to think?', 'How rushed did you feel?', 'How frustrated were you?'];
     h += '<div class="card"><h3>Operator workload (1 = low, 5 = high)</h3>' + labels.map(function (l, i) { return '<label class="row">' + l + ' <input type="range" min="1" max="5" step="1" value="' + U.workload[i] + '" data-work="' + i + '"> <b>' + U.workload[i] + '</b></label>'; }).join('') + '</div>';
   }
+  if (U.gapTab === 'record') h += dataCard(false);
   h += '<button class="primary" id="btnDebrief" style="width:100%;padding:12px">Go to the debrief (reveals the truth)</button>';
   return h;
 }
@@ -419,6 +442,7 @@ function debriefSide() {
   S.reports.forEach(function (r) { var good = truthOf(r) === 'Real'; if (r.status === 'confirmed') { if (good) dc.ok++; else dc.bad++; } else if (r.status === 'rejected') { if (good) dc.rejReal++; else dc.rejOk++; } else if (r.status === 'expired' && good) dc.expReal++; });
   h += '<div class="card"><h3>Operator decisions</h3><table><tr><td>Confirmed and real</td><td><b>' + dc.ok + '</b></td></tr><tr><td>Confirmed but false or misplaced</td><td><b>' + dc.bad + '</b></td></tr><tr><td>Rejected and false</td><td><b>' + dc.rejOk + '</b></td></tr><tr><td>Rejected but real</td><td><b>' + dc.rejReal + '</b></td></tr><tr><td>Real reports left to expire</td><td><b>' + dc.expReal + '</b></td></tr></table>' +
     '<div style="margin-top:6px"><button data-act="review">Review every report</button></div></div>';
+  h += dataCard(true);
   h += '<div class="card"><h3>Briefing map</h3>Errors you marked: <b>' + found + ' of 3</b>. Switch the map to <i>Ground truth</i> to see them.</div>';
   h += '<div class="card"><h3>Result code for the leaderboard</h3><textarea readonly rows="3" id="codeBox">' + resultCode(sc) + '</textarea><div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap"><button data-act="copyCode">Copy code</button><button data-act="pack">Download unit pack</button>' + (U.round < 3 ? '<button class="primary" data-act="next">Next round</button>' : '') + '</div></div>';
   return h;
@@ -445,9 +469,8 @@ function placePoint(k, x, y, quiet) {
   if (!C.inb(x, y)) return null;
   if (k === 'mast') { var v = C.WORLD.brief[C.idx(x, y)]; if (v === T.BUILD || v === T.WATER) return no('The mast cannot stand on a building or water.'); return [x, y]; }
   if (k === 'ground') {
-    var best = null, bd = 1e9; for (var yy = 0; yy < H; yy++) for (var xx = 0; xx < W; xx++) if (C.WORLD.brief[C.idx(xx, yy)] === T.ROAD) { var d = Math.hypot(xx - x, yy - y); if (d < bd) { bd = d; best = [xx, yy]; } }
-    if (!best || bd > 8) return no('The ground robot can only drive on roads. Click nearer a road.');
-    return best;
+    var gv = C.WORLD.brief[C.idx(x, y)]; if (gv === T.BUILD || gv === T.WATER) return no('The ground robot cannot drive into buildings or water.');
+    return [x, y];
   }
   return [x, y];
 }
@@ -477,6 +500,7 @@ cv.addEventListener('contextmenu', function (e) { if (U.phase === 'setup' && U.c
 document.addEventListener('change', function (e) {
   var t = e.target, k = t.getAttribute('data-k'), f = t.getAttribute('data-f');
   if (t.id === 'groupName') { U.group = t.value.trim() || 'Group'; save(); return; }
+  if (t.classList && t.classList.contains('th')) { var th = +t.value; U.cfg.operator.filter = th; if (U.sim && U.phase === 'mission') { C.setThreshold(U.sim, th); lastQ = ''; updateMission(); save(); return; } save(); render(); return; }
   if (t.id === 'corrType') { U.corrType = t.value; return; }
   if (t.id === 'pvLook') { U.pvLook = t.value; drawPreviews(); return; }
   if (t.id === 'pvWx') { U.pvWx = t.value; drawPreviews(); return; }
@@ -489,6 +513,7 @@ document.addEventListener('change', function (e) {
   save(); render();
 });
 document.addEventListener('input', function (e) {
+  if (e.target.classList && e.target.classList.contains('th')) { var lab = e.target.parentNode.querySelector('.thVal') || document.querySelector('.thVal'); if (lab) lab.textContent = e.target.value + '%'; }
   var t = e.target, key = t.getAttribute('data-text'), w = t.getAttribute('data-work');
   if (key) { if (key === 'op') U.texts.op = t.value; else if (key === 'aar') U.texts.aar = t.value; else U.texts.dir[key.split('.')[1]] = t.value; save(); }
   if (w != null) { U.workload[+w] = +t.value; t.nextElementSibling.textContent = t.value; save(); }
@@ -512,16 +537,34 @@ document.addEventListener('click', function (e) {
   if (act === 'csv') download('mission-record-' + slug() + '.csv', 'text/csv', [['Arrived', 'Robot', 'Sensor', 'Saw', 'Square', 'Confidence', 'Decision']].concat(recordRows(U.sim)).map(function (r) { return r.map(function (c) { return '"' + String(c).replace(/"/g, '""') + '"'; }).join(','); }).join('\n'));
   if (act === 'copyCode') { var box = $('codeBox'); box.select(); try { navigator.clipboard.writeText(box.value).then(function () { msg('Code copied.'); }, function () { document.execCommand('copy'); msg('Code copied.'); }); } catch (er) { document.execCommand('copy'); msg('Code copied.'); } }
   if (act === 'review') dialog('<h2>Every report, with the truth</h2><div class="note">Look at what the real ones had in common: the description, other sensors agreeing, the place.</div>' + recordTable(U.sim, true));
+  if (act === 'json') download('mission-data-' + slug() + (U.phase === 'debrief' ? '-with-truth' : '') + '.json', 'application/json', JSON.stringify(missionData(U.phase === 'debrief'), null, 2));
   if (act === 'pack') download('unit-pack-' + slug() + '.html', 'text/html', unitPack());
   if (act === 'next') { U.round = Math.min(3, U.round + 1); U.phase = 'setup'; U.sim = null; U.mapMode = 'briefing'; U.texts.op = ''; save(); render(); }
 });
+function decisionText(r) { return r.status === 'confirmed' ? 'Confirmed' : r.status === 'rejected' ? 'Rejected' : r.status === 'expired' ? 'Expired' : r.status === 'filtered' ? 'Dropped by detector threshold' : 'Not decided'; }
+function missionData(truth) {
+  var S = U.sim, cfg = S.cfg, robots = {};
+  KINDS.forEach(function (k) { var a = cfg[k]; robots[C.ASSETS[k].name] = { primary_sensor: C.SENSORS[a.primary] ? C.SENSORS[a.primary].name : '', fallback_sensor: C.SENSORS[a.fallback] ? C.SENSORS[a.fallback].name : 'none', speed: a.speed || '', drone_altitude: k === 'drone' ? a.alt : undefined, start_area: C.ZONES[cfg.command.zones[k]].name }; });
+  return { about: 'Patrol Unit Simulator, mission data from one group and one round. Synthetic training data: no real units, places or equipment.',
+    group: U.group, round: U.round, ground_truth_included: !!truth, weather_at_start: C.WEATHER[S.spec.weather].label, mission_length_s: S.spec.length,
+    map: { size: '600 m (west to east) x 400 m (north to south)', squares: '100 m squares, columns A to F from west to east, rows 1 to 4 from north to south (A1 is the north-west corner)', positions: 'x_m and y_m are metres from the north-west corner; y grows to the south',
+      features: 'tree line, built-up block, ridge, marsh, farm, one east-west and one north-south road crossing at the base (recharge point)', warning: 'The briefing map may be out of date. Map corrections below are the unit\'s own observations.' },
+    unit_settings: { robots: robots, detector_threshold_pct: cfg.operator.filter, report_expiry_s: cfg.operator.expiry, command_reports_only_above_pct: cfg.command.threshold },
+    field_guide: { confidence_pct: 'detector score shown as a percentage; not a probability that the contact is real', saw: 'what the sensor or detector reported', decision: 'what the operator did with it', truth: 'only after the debrief: Real, False, or Real, wrong place' },
+    reports: S.reports.map(function (r) { var o = { report_id: r.id, time: mmss(r.tArr), robot: C.ASSETS[r.asset].name, sensor: C.SENSORS[r.sensor].name, square: r.square, place: placeText(r.x, r.y), x_m: Math.round(r.x * C.CELL_M), y_m: Math.round(r.y * C.CELL_M), confidence_pct: r.conf, saw: r.desc || '', moving: r.moving ? 'yes' : 'no', weather: C.WEATHER[r.wx || S.weather].label, decision: decisionText(r) }; if (truth) o.truth = truthOf(r); return o; }),
+    mission_log: S.events.map(function (e) { return { time: mmss(e.t), event: e.text }; }),
+    operator_report: U.texts.op || '', command_directions: { drone: U.texts.dir.drone || '', ground_robot: U.texts.dir.ground || '', mast: U.texts.dir.mast || '' },
+    map_corrections: U.corrections.map(function (m) { return { square: C.square(m.x, m.y), x_m: Math.round((m.x + 0.5) * C.CELL_M), y_m: Math.round((m.y + 0.5) * C.CELL_M), type: m.type }; }),
+    operator_workload_1_to_5: { mental_effort: U.workload[0], time_pressure: U.workload[1], frustration: U.workload[2] } };
+}
+function dataCard(truth) { return '<div class="card"><h3>Mission data for analysis</h3><div class="note">For the final project: give this file to ChatGPT or a similar tool and ask it to build the unit\'s shared picture (what is out there, where, how sure). Then check its answer against the record' + (truth ? ' and the truth column' : '') + '. The data is synthetic, so it is safe to share.</div><div style="margin-top:6px"><button data-act="json">Everything (JSON)</button></div></div>'; }
 function slug() { return (U.group + '-r' + U.round).replace(/[^a-z0-9-]+/gi, '_'); }
 function download(name, type, text) { var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: type })); a.download = name; document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500); }
 function printHTML(html) { $('printArea').innerHTML = html; window.print(); }
 function cfgSummary(cfg) {
   return KINDS.map(function (k) { var a = cfg[k]; return '<li><b>' + C.ASSETS[k].name + '</b>: zone ' + C.ZONES[cfg.command.zones[k]].name + ', ' + C.SENSORS[a.primary].name + (a.fallback ? ' then ' + C.SENSORS[a.fallback].name : '') + (k !== 'mast' ? ', speed ' + a.speed + ', on detection ' + a.onDet + (k === 'drone' ? ', altitude ' + a.alt : '') + ', if position lost: ' + (a.lostRule || 'carry') : ', at ' + C.square(a.pos[0], a.pos[1])) + '</li>'; }).join('') +
     '<li><b>Command</b>: report above ' + cfg.command.threshold + '%, interval ' + (cfg.command.interval || 'immediate') + ', budget ' + cfg.command.budget + '/min per asset, revisits ' + (cfg.command.revisit ? 'allowed' : 'not allowed') + '</li>' +
-    '<li><b>Operator</b>: ' + cfg.operator.order + ' first, hide below ' + cfg.operator.filter + '%, expiry ' + cfg.operator.expiry + ' s</li>';
+    '<li><b>Operator</b>: ' + cfg.operator.order + ' first, detector threshold ' + cfg.operator.filter + '%, expiry ' + cfg.operator.expiry + ' s</li>';
 }
 function unitPack() {
   var S = U.sim, sc = C.score(S);
@@ -588,8 +631,9 @@ function showFac() {
     '<label class="row">Seed (blank = round default) <input id="fSeed" type="number" value="' + esc(U.ov.seed) + '"></label>' +
     '<label class="row">Mission length <select id="fLen">' + opt([[240, '4 min'], [360, '6 min'], [480, '8 min']], U.ov.length) + '</select></label>' +
     '<label class="row">Weather (blank = round default) <select id="fWx"><option value="">round default</option>' + opt(Object.keys(C.WEATHER).map(function (w) { return [w, C.WEATHER[w].label]; }), U.ov.weather) + '</select></label>' +
+    '<label class="row"><input type="checkbox" id="fLock"' + (U.lockR1 ? ' checked' : '') + '> Lock Round 1 to presets and routes</label>' +
     '<p><button id="fSave" class="primary">Apply</button> <button id="fReset">Reset everything on this laptop</button></p><p class="note">Round defaults: 1 clear day, no disruptions · 2 night with comms break, drone sensor fault, ground robot loses positioning · 3 heavy rain turning to dust, comms break, drone lost, mast sensor fault.</p>');
-  o.querySelector('#fSave').onclick = function () { U.ov = { seed: o.querySelector('#fSeed').value, length: +o.querySelector('#fLen').value, weather: o.querySelector('#fWx').value }; save(); o.remove(); render(); msg('Settings applied.'); };
+  o.querySelector('#fSave').onclick = function () { U.ov = { seed: o.querySelector('#fSeed').value, length: +o.querySelector('#fLen').value, weather: o.querySelector('#fWx').value }; U.lockR1 = o.querySelector('#fLock').checked; save(); o.remove(); render(); msg('Settings applied.'); };
   o.querySelector('#fReset').onclick = function () { if (o.querySelector('#fReset').dataset.armed) { try { localStorage.removeItem(STORE); } catch (e) { /* ignore */ } location.reload(); } else { o.querySelector('#fReset').dataset.armed = '1'; o.querySelector('#fReset').textContent = 'Click again to confirm reset'; } };
 }
 
