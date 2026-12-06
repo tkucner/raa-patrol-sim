@@ -523,14 +523,17 @@ function render() {
     : [phase, ME.role, UI.tab, phase === 'setup' ? JSON.stringify(ST.cfg) + ST.ready + ST.active.join() : '', phase === 'gap' ? JSON.stringify(ST.corrections) + ST.texts.dir[ME.role] : '', phase === 'debrief' ? ST.round : ''].join('|');
   var side = $('side'), focus = document.activeElement, typing = focus && (focus.tagName === 'TEXTAREA' || focus.tagName === 'SELECT' || focus.tagName === 'INPUT');
   var recentEdit = Date.now() - UI.editAt < 1500;
-  if (key !== UI.sideKey && !(typing && side.contains(focus)) && !(phase === 'setup' && recentEdit)) {
+  var forced = UI.force; UI.force = false;
+  if (key !== UI.sideKey && (forced || (!(typing && side.contains(focus)) && !(phase === 'setup' && recentEdit)))) {
     UI.sideKey = key;
+    var refocus = forced && focus && side.contains(focus) && focus.getAttribute('data-part') ? '[data-part="' + focus.getAttribute('data-part') + '"][data-f="' + focus.getAttribute('data-f') + '"]' : null;
     if (fac) side.innerHTML = facSide();
     else if (phase === 'setup') side.innerHTML = setupSide(ST);
     else if (phase === 'mission') { side.innerHTML = missionSkeleton(ST); lastQ = ''; lastLog = -1; lastView = ''; }
     else if (phase === 'gap') side.innerHTML = ST.sim ? gapSide(ST) : '<div class="card">Waiting for the mission data…</div>';
     else side.innerHTML = ST.score ? debriefSide(ST) : '<div class="card">Waiting for the results…</div>';
     if (!fac && phase === 'setup') drawPreviews();
+    if (refocus) { var rf = side.querySelector(refocus); if (rf) rf.focus(); }
   }
   if (!fac && phase === 'mission' && ST.sim) updateMission(ST);
   if (!fac && phase === 'gap') { var ta = side.querySelector('textarea[data-text="op"]'); if (ta && ta !== document.activeElement && ta.value !== ST.texts.op) ta.value = ST.texts.op; }
@@ -564,7 +567,7 @@ document.addEventListener('change', function (e) {
   if (f === 'preset') { if (val !== 'custom') C.applyPreset(cfg, part, val); else b.preset = 'custom'; }
   else if (f === 'route') { b.route = val; if (val !== 'custom') { var rt = C.routeTemplate(part, cfg.command.zones[part], val); if (part === 'mast') b.pos = rt[0]; else b.path = rt; } }
   else { b[f] = val || null; b.preset = 'custom'; }
-  ST.cfg = cfg; sendCfg(part, cfg[part]); UI.sideKey = ''; render();
+  ST.cfg = cfg; sendCfg(part, cfg[part]); UI.sideKey = ''; UI.force = true; render();
 });
 var textTimers = {};
 document.addEventListener('input', function (e) {
@@ -589,7 +592,7 @@ document.addEventListener('pointerdown', function (e) {
 });
 document.addEventListener('click', function (e) {
   var t = e.target.closest ? e.target.closest('button') : null; if (!t) return;
-  if (t.hasAttribute('data-tab')) { UI.tab = t.getAttribute('data-tab'); UI.sideKey = ''; render(); return; }
+  if (t.hasAttribute('data-tab')) { UI.tab = t.getAttribute('data-tab'); UI.sideKey = ''; UI.force = true; render(); return; }
   if (t.hasAttribute('data-map')) { UI.mapMode = t.getAttribute('data-map'); render(); return; }
   if (t.hasAttribute('data-phase')) { act('phase', { phase: t.getAttribute('data-phase') }); return; }
   if (t.hasAttribute('data-speed')) { act('speed', { value: +t.getAttribute('data-speed') }); return; }
@@ -597,7 +600,7 @@ document.addEventListener('click', function (e) {
   if (d === 'run') act('run', { value: !FAC.running });
   if (d === 'rmGroup') { if (t.dataset.armed) act('removeGroup', { name: t.getAttribute('data-name') }); else { t.dataset.armed = 1; t.textContent = 'Sure?'; } }
   if (d === 'ready') act('ready', { value: !ST.ready });
-  if (d === 'undo' || d === 'clear') { var cfg = clone(ST.cfg); if (d === 'undo') cfg[part].path.pop(); else cfg[part].path = []; cfg[part].route = 'custom'; ST.cfg = cfg; sendCfg(part, cfg[part]); UI.sideKey = ''; render(); }
+  if (d === 'undo' || d === 'clear') { var cfg = clone(ST.cfg); if (d === 'undo') cfg[part].path.pop(); else cfg[part].path = []; cfg[part].route = 'custom'; ST.cfg = cfg; sendCfg(part, cfg[part]); UI.sideKey = ''; UI.force = true; render(); }
   if (d === 'delCorr') act('corr', { remove: +t.getAttribute('data-i') });
   if (d === 'review') dialog('<h2>Every report, with the truth</h2><div class="note">Look at what the real ones had in common: the description, other sensors agreeing, the place.</div>' + recordTable(ST.sim.reports, true));
 });
@@ -622,12 +625,12 @@ cv.addEventListener('pointerdown', function (e) {
 cv.addEventListener('pointermove', function (e) { if (!drag) return; var c = cellFromEvent(e), pt = placePoint(ST.cfg, drag.k, c[0], c[1], true), cur = ST.cfg[drag.k].path[drag.i]; if (pt && (pt[0] !== cur[0] || pt[1] !== cur[1])) { ST.cfg[drag.k].path[drag.i] = pt; drag.moved = true; ST.cfg[drag.k].route = 'custom'; UI.editAt = Date.now(); draw(); } });
 cv.addEventListener('pointerup', function (e) {
   var c = cellFromEvent(e);
-  if (drag) { var d = drag; drag = null; if (!d.moved) ST.cfg[d.k].path.splice(d.i, 1); ST.cfg[d.k].route = 'custom'; sendCfg(d.k, ST.cfg[d.k]); UI.sideKey = ''; render(); return; }
+  if (drag) { var d = drag; drag = null; if (!d.moved) ST.cfg[d.k].path.splice(d.i, 1); ST.cfg[d.k].route = 'custom'; sendCfg(d.k, ST.cfg[d.k]); UI.sideKey = ''; UI.force = true; render(); return; }
   if (ST && ST.phase === 'gap' && KINDS.indexOf(ME.role) >= 0) { if (C.inb(c[0], c[1])) act('corr', { x: c[0], y: c[1], kind: UI.corrType }); return; }
   var k = editKind(); if (!k) return;
   var cfg = clone(ST.cfg), pt = placePoint(cfg, k, c[0], c[1]); if (!pt) return;
   if (k === 'mast') cfg.mast.pos = pt; else cfg[k].path = (cfg[k].path || []).concat([pt]);
-  cfg[k].route = 'custom'; ST.cfg = cfg; sendCfg(k, cfg[k]); UI.sideKey = ''; render();
+  cfg[k].route = 'custom'; ST.cfg = cfg; sendCfg(k, cfg[k]); UI.sideKey = ''; UI.force = true; render();
 });
 
 function dialog(html) { var o = document.createElement('div'); o.className = 'overlay'; o.innerHTML = '<div class="dialog">' + html + '<div style="text-align:right;margin-top:12px"><button class="primary" data-close>Close</button></div></div>'; o.addEventListener('click', function (e) { if (e.target === o || e.target.hasAttribute('data-close')) o.remove(); }); document.body.appendChild(o); }
