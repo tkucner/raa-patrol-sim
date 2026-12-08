@@ -162,6 +162,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && (u.pathname === '/' || u.pathname === '/index.html')) return staticFile(res, path.join(PUB, 'play.html'));
     if (req.method === 'GET' && u.pathname === '/core.js') return staticFile(res, path.join(__dirname, 'core.js'));
     if (req.method === 'GET' && u.pathname === '/views.js') return staticFile(res, path.join(PUB, 'views.js'));
+    if (req.method === 'GET' && (u.pathname === '/board' || u.pathname === '/board.html')) return staticFile(res, path.join(PUB, 'board.html'));
     if (req.method === 'GET' && u.pathname === '/health') return send(res, 200, { ok: true, classes: Object.keys(classes).length });
     if (req.method === 'POST' && u.pathname === '/api/class') { const cl = newClass(); return send(res, 200, { code: cl.code, token: cl.token }); }
     if (u.pathname.indexOf('/api/') !== 0) { res.writeHead(404); res.end('Not found'); return; }
@@ -188,6 +189,9 @@ const server = http.createServer(async (req, res) => {
       const g = cl.groups[groupName(q.group)]; if (!g) return send(res, 404, { error: 'Unknown group.' });
       if (ROLES.indexOf(q.role) >= 0) g.seen[q.role] = Date.now();
       return send(res, 200, groupView(cl, g, q.role, q.full === '1'));
+    }
+    if (u.pathname === '/api/board') {    // leaderboard page for the projector: scores only, never the truth
+      return send(res, 200, { code: cl.code, round: cl.round, phase: cl.phase, groups: Object.values(cl.groups).map(g => ({ name: g.name, results: g.results })) });
     }
     if (u.pathname === '/api/export') {   // facilitator: every group's full record, with the truth, for safekeeping after each round
       if (!isFac) return send(res, 403, { error: 'Facilitator key missing.' });

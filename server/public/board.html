@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Leaderboard · Patrol Unit Simulator</title>
+<style>
+:root{--plum:#45004D;--mag:#B1059D;--peach:#FFDBC4;--amber:#D99216;--light:#F6ECF5;--ink:#1A1A1A;--muted:#666;--line:#ddd}
+*{box-sizing:border-box}
+body{margin:0;font-family:Arial,Helvetica,sans-serif;color:var(--ink);background:#fff}
+header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:1.6vw 2.5vw;background:var(--plum);color:#fff}
+header h1{margin:0;font-size:clamp(22px,2.8vw,48px)}
+header .status{font-size:clamp(13px,1.3vw,22px);opacity:.85;text-align:right}
+nav{display:flex;gap:8px;padding:1.2vw 2.5vw 0;flex-wrap:wrap}
+nav button{font:inherit;font-size:clamp(13px,1.2vw,20px);padding:6px 14px;border:2px solid var(--plum);background:#fff;color:var(--plum);border-radius:20px;cursor:pointer}
+nav button.on{background:var(--plum);color:#fff}
+main{display:grid;grid-template-columns:3fr 2fr;gap:2.5vw;padding:1.5vw 2.5vw 2.5vw}
+main.single{grid-template-columns:1fr}
+h2{margin:0 0 .6vw;color:var(--plum);font-size:clamp(18px,2vw,36px)}
+table{border-collapse:collapse;width:100%;font-size:clamp(14px,1.6vw,30px)}
+th{background:var(--plum);color:#fff;text-align:left;padding:.5vw .8vw;font-size:.75em;font-weight:bold}
+td{padding:.55vw .8vw;border-bottom:1px solid var(--line)}
+td.num,th.num{text-align:right}
+td.total{font-weight:bold;color:var(--plum)}
+tr.p1 td{background:#FFF1C9}tr.p2 td{background:var(--light)}tr.p3 td{background:var(--peach)}
+.rank{width:3em;font-weight:bold}
+.empty{font-size:clamp(16px,1.8vw,30px);color:var(--muted);padding:4vw 0;text-align:center}
+.note{color:var(--muted);font-size:clamp(12px,1vw,16px);margin-top:.8vw}
+.join{max-width:420px;margin:12vh auto;padding:24px;border:1px solid var(--line);border-radius:12px;text-align:center}
+.join input{font-size:28px;text-transform:uppercase;width:100%;padding:10px;margin:12px 0;text-align:center}
+.join button{font-size:20px;padding:10px 24px;background:var(--plum);color:#fff;border:0;border-radius:8px;cursor:pointer}
+.err{color:#B3261E}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+(function () {
+  'use strict';
+  var params = new URLSearchParams(location.search), code = (params.get('code') || '').trim().toUpperCase();
+  var app = document.getElementById('app'), data = null, pick = 'latest', lastErr = '';
+  function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+
+  if (!code) {
+    app.innerHTML = '<div class="join"><h2>Leaderboard</h2><div>Enter the class code</div><input id="c" maxlength="8" placeholder="e.g. K7Q2M" autofocus><br><button id="go">Show leaderboard</button></div>';
+    var go = function () { var v = document.getElementById('c').value.trim().toUpperCase(); if (v) location.search = '?code=' + encodeURIComponent(v); };
+    document.getElementById('go').onclick = go;
+    document.getElementById('c').onkeydown = function (e) { if (e.key === 'Enter') go(); };
+    return;
+  }
+
+  var PHASE = { setup: 'Setup', mission: 'Mission running', gap: 'Gap', debrief: 'Debrief' };
+  function rounds() { var r = {}; data.groups.forEach(function (g) { Object.keys(g.results || {}).forEach(function (k) { r[k] = 1; }); }); return Object.keys(r).map(Number).sort(); }
+  function roundTable(r) {
+    var rows = data.groups.filter(function (g) { return g.results && g.results[r]; }).map(function (g) { return { name: g.name, res: g.results[r] }; })
+      .sort(function (a, b) { return b.res.total - a.res.total; });
+    return '<h2>Round ' + r + '</h2><table><tr><th class="rank">#</th><th>Group</th><th class="num">Total</th><th class="num">Found</th><th class="num">False</th><th class="num">Expired</th><th class="num">Area</th><th class="num">Operators right</th></tr>' +
+      rows.map(function (x, i) { var o = x.res.ops || { n: 0, ok: 0 }; return '<tr class="p' + (i + 1) + '"><td class="rank">' + (i + 1) + '</td><td>' + esc(x.name) + '</td><td class="num total">' + x.res.total + '</td><td class="num">' + x.res.found + '</td><td class="num">' + x.res.falseConf + '</td><td class="num">' + x.res.expired + '</td><td class="num">' + x.res.area + '%</td><td class="num">' + (o.n ? Math.round(o.ok / o.n * 100) + '%' : '–') + '</td></tr>'; }).join('') + '</table>';
+  }
+  function overallTable(rs) {
+    var rows = data.groups.filter(function (g) { return rs.some(function (r) { return g.results && g.results[r]; }); }).map(function (g) {
+      var sum = 0; rs.forEach(function (r) { if (g.results[r]) sum += g.results[r].total; }); return { name: g.name, res: g.results, sum: sum };
+    }).sort(function (a, b) { return b.sum - a.sum; });
+    return '<h2>All rounds</h2><table><tr><th class="rank">#</th><th>Group</th>' + rs.map(function (r) { return '<th class="num">R' + r + '</th>'; }).join('') + '<th class="num">Total</th></tr>' +
+      rows.map(function (x, i) { return '<tr class="p' + (i + 1) + '"><td class="rank">' + (i + 1) + '</td><td>' + esc(x.name) + '</td>' + rs.map(function (r) { return '<td class="num">' + (x.res[r] ? x.res[r].total : '–') + '</td>'; }).join('') + '<td class="num total">' + x.sum + '</td></tr>'; }).join('') + '</table>';
+  }
+  function render() {
+    var h = '<header><h1>Leaderboard · class ' + esc(code) + '</h1><div class="status">' + (data ? 'Round ' + data.round + ' · ' + (PHASE[data.phase] || data.phase) + ' · ' + data.groups.length + ' groups' : 'Connecting…') + (lastErr ? '<br><span class="err">' + esc(lastErr) + '</span>' : '') + '</div></header>';
+    if (!data) { app.innerHTML = h; return; }
+    var rs = rounds();
+    if (!rs.length) { app.innerHTML = h + '<main class="single"><div class="empty">Results appear here when a round reaches the debrief.</div></main>'; return; }
+    var show = pick === 'latest' || rs.indexOf(pick) < 0 ? rs[rs.length - 1] : pick;
+    h += '<nav>' + rs.map(function (r) { return '<button data-r="' + r + '" class="' + (r === show ? 'on' : '') + '">Round ' + r + '</button>'; }).join('') +
+      '<button data-r="latest" class="' + (pick === 'latest' ? 'on' : '') + '">Follow latest</button></nav>';
+    h += '<main class="' + (rs.length > 1 ? '' : 'single') + '"><section>' + roundTable(show) + '<div class="note">Total = +30 per real contact confirmed · −20 per false or misplaced contact confirmed · −4 per expired report · +1 per % of the area under watch · up to +30 for a fast first confirmation · −1 per report dropped by the comms budget.</div></section>' +
+      (rs.length > 1 ? '<section>' + overallTable(rs) + '</section>' : '') + '</main>';
+    app.innerHTML = h;
+  }
+  app.addEventListener('click', function (e) { var b = e.target.closest('[data-r]'); if (!b) return; var v = b.getAttribute('data-r'); pick = v === 'latest' ? 'latest' : +v; render(); });
+  function poll() {
+    fetch('api/board?code=' + encodeURIComponent(code)).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || 'Error ' + r.status); return j; }); })
+      .then(function (j) { data = j; lastErr = ''; render(); }, function (e) { lastErr = e.message.indexOf('fetch') >= 0 ? 'Cannot reach the server.' : e.message; render(); })
+      .then(function () { setTimeout(poll, 4000); });
+  }
+  render(); poll();
+})();
+</script>
+</body>
+</html>
