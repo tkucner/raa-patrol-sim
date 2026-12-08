@@ -78,11 +78,11 @@ function pubReport(r, truth) {
 }
 function mapString(S) { let s = ''; for (let i = 0; i < C.W * C.H; i++) s += S.observed[i] ? (S.returned[i] ? '2' : '1') : '0'; return s; }
 function truthList(S) { return C.CONTACTS.map(c => { const p = C.contactPos(c, S.t); return { id: c.id, real: c.real, label: c.label, x: p.x, y: p.y }; }); }
-function groupView(cl, g, role, full) {
+function groupView(cl, g, role, full, withTruth) {
   const S = g.sim, v = { phase: cl.phase, round: cl.round, lockR1: !!cl.lockR1, running: cl.running, speed: cl.speed, spec: spec(cl), cfg: g.cfg, ready: g.ready,
     texts: g.texts, corrections: g.corrections, workload: g.workload, active: ROLES.filter(r => active(g, r)), myAssets: opAssets(g, role) };
   if (!S) return v;
-  const truth = cl.phase === 'debrief';
+  const truth = cl.phase === 'debrief' || !!withTruth;
   let reps;
   if (cl.phase === 'mission' && !full) {
     const recent = S.reports.filter(r => ['open', 'assessed', 'filtered', 'confirmed'].indexOf(r.status) < 0).slice(-12).map(r => r.id);
@@ -188,6 +188,11 @@ const server = http.createServer(async (req, res) => {
       const g = cl.groups[groupName(q.group)]; if (!g) return send(res, 404, { error: 'Unknown group.' });
       if (ROLES.indexOf(q.role) >= 0) g.seen[q.role] = Date.now();
       return send(res, 200, groupView(cl, g, q.role, q.full === '1'));
+    }
+    if (u.pathname === '/api/export') {   // facilitator: every group's full record, with the truth, for safekeeping after each round
+      if (!isFac) return send(res, 403, { error: 'Facilitator key missing.' });
+      return send(res, 200, { code: cl.code, round: cl.round, phase: cl.phase, exported_at: new Date().toISOString(),
+        groups: Object.values(cl.groups).map(g => ({ name: g.name, results: g.results, view: groupView(cl, g, 'facilitator', true, true) })) });
     }
     if (u.pathname === '/api/act') {
       if (q.role === 'facilitator') {

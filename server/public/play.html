@@ -494,12 +494,12 @@ function exportRows(v, truth) {
     return o;
   });
 }
-function exportJSON(v, truth) {
+function exportJSON(v, truth, groupName) {
   var cfg = v.cfg, assets = {};
   KINDS.forEach(function (k) { var a = cfg[k]; assets[C.ASSETS[k].name] = { primary_sensor: C.SENSORS[a.primary] ? C.SENSORS[a.primary].name : '', fallback_sensor: C.SENSORS[a.fallback] ? C.SENSORS[a.fallback].name : 'none', speed: a.speed || '', drone_altitude: k === 'drone' ? a.alt : undefined, start_area: C.ZONES[cfg.command.zones[k]].name }; });
   return {
     about: 'Patrol Unit Simulator, mission data from one group and one round. Synthetic training data: no real units, places or equipment.',
-    group: ME.group, round: v.round, exported_in_phase: v.phase, ground_truth_included: !!truth,
+    group: groupName || ME.group, round: v.round, exported_in_phase: v.phase, ground_truth_included: !!truth,
     weather_at_start: C.WEATHER[v.spec.weather].label, mission_length_s: v.sim.length,
     map: { size: '600 m (west to east) x 400 m (north to south)', squares: '100 m squares, columns A to F from west to east, rows 1 to 4 from north to south (A1 is the north-west corner)',
       positions: 'x_m and y_m are metres from the north-west corner; y grows to the south', features: 'tree line, built-up block, ridge, marsh, farm, one east-west and one north-south road crossing at the base (recharge point)',
@@ -516,6 +516,28 @@ function exportJSON(v, truth) {
 }
 function csvCell(x) { x = String(x == null ? '' : x); return /[",\n]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; }
 function exportCSV(v, truth) { var rows = exportRows(v, truth); if (!rows.length) return 'no reports\n'; var keys = Object.keys(rows[0]); return keys.join(',') + '\n' + rows.map(function (r) { return keys.map(function (k) { return csvCell(r[k]); }).join(','); }).join('\n') + '\n'; }
+function facExport(kind) {
+  api('GET', 'api/export?code=' + encodeURIComponent(ME.code) + '&token=' + encodeURIComponent(ME.token)).then(function (r) {
+    if (r.error) { msg(r.error, true); return; }
+    var stamp = new Date().toTimeString().slice(0, 5).replace(':', ''), base = 'class-' + r.code + '-round' + r.round + '-' + r.phase + '-' + stamp;
+    var withSim = r.groups.filter(function (g) { return g.view.sim; });
+    if (kind === 'dlAllCsv') {
+      var rows = []; withSim.forEach(function (g) { exportRows(g.view, true).forEach(function (o) { rows.push(Object.assign({ group: g.name, round: r.round }, o)); }); });
+      if (!rows.length) { msg('No mission data yet in this round.', true); return; }
+      var keys = Object.keys(rows[0]);
+      download(base + '-reports.csv', keys.join(',') + '\n' + rows.map(function (o) { return keys.map(function (k) { return csvCell(o[k]); }).join(','); }).join('\n') + '\n', 'text/csv');
+    } else {
+      download(base + '.json', JSON.stringify({
+        about: 'Patrol Unit Simulator, facilitator export: every group in one class and one round, with the ground truth. Synthetic training data.',
+        class_code: r.code, round: r.round, phase: r.phase, exported_at: r.exported_at,
+        leaderboard: r.groups.map(function (g) { return { group: g.name, results_by_round: g.results }; }),
+        groups: r.groups.map(function (g) { return g.view.sim ? Object.assign(exportJSON(g.view, true, g.name), { score: g.view.score })
+          : { group: g.name, round: r.round, note: 'No mission data in this phase.', operator_report_to_commander: g.view.texts.op || '', commander_directions: g.view.texts.dir }; })
+      }, null, 2), 'application/json');
+    }
+    msg('Downloaded ' + r.groups.length + ' group(s), round ' + r.round + '.');
+  });
+}
 function download(name, text, type) { var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: type })); a.download = name; document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500); }
 function exportCard(truth) {
   return '<div class="card"><h3>Mission data for analysis</h3><div class="note">For the final project: give these files to ChatGPT or a similar tool and ask it to build the unit\'s shared picture (what is out there, where, how sure). Then check its answer against the record' + (truth ? ' and the truth column' : '') + '. The data is synthetic, so it is safe to share.</div>' +
@@ -568,6 +590,8 @@ function facSide() {
     var live = g.live ? mmss(g.live.t) + ' · ' + g.live.total + ' pts · ' + g.live.found + ' found · ' + g.live.waiting + '/' + g.live.atCommand + ' waiting' : '';
     return '<tr><td><label><input type="radio" name="watch" value="' + esc(g.name) + '"' + (UI.watch === g.name ? ' checked' : '') + '> ' + esc(g.name) + '</label></td><td>' + g.active.map(function (r) { return { commander: 'C', operator1: 'O1', operator2: 'O2', drone: 'D', ground: 'G', mast: 'M' }[r]; }).join(' ') + '</td><td>' + (g.ready ? '✓' : '') + '</td><td>' + live + '</td><td><button data-do="rmGroup" data-name="' + esc(g.name) + '" title="Remove group">×</button></td></tr>';
   }).join('') + '</table><label class="row" style="margin-top:6px"><span>Show the truth on my map <span class="note">(not on the projector)</span></span><input type="checkbox" id="fTruth"' + (UI.truth ? ' checked' : '') + '></label></div>';
+  h += '<div class="card"><h3>Download everything</h3><div class="note">All groups, this round: settings, every report with the truth, mission log, operator reports, directions, map corrections, workload and scores. Download at the end of every round, before you move to Setup: Setup clears each group\'s mission and operator report.</div>' +
+    '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px"><button class="primary" data-do="dlAllJson">All groups (JSON)</button><button data-do="dlAllCsv">All reports (CSV)</button></div></div>';
   var rounds = {}; f.groups.forEach(function (g) { Object.keys(g.results).forEach(function (r) { (rounds[r] = rounds[r] || []).push({ name: g.name, res: g.results[r] }); }); });
   h += '<div class="card"><h3>Leaderboard</h3>' + (Object.keys(rounds).length ? Object.keys(rounds).sort().map(function (r) { return '<b>Round ' + r + '</b><table><tr><th>#</th><th>Group</th><th>Total</th><th>Found</th><th>False</th><th>Expired</th><th>Area</th><th>Operators right</th></tr>' + rounds[r].sort(function (a, b) { return b.res.total - a.res.total; }).map(function (x, i) { var o = x.res.ops || { n: 0, ok: 0 }; return '<tr><td>' + (i + 1) + '</td><td>' + esc(x.name) + '</td><td><b>' + x.res.total + '</b></td><td>' + x.res.found + '</td><td>' + x.res.falseConf + '</td><td>' + x.res.expired + '</td><td>' + x.res.area + '%</td><td>' + (o.n ? Math.round(o.ok / o.n * 100) + '%' : '–') + '</td></tr>'; }).join('') + '</table>'; }).join('') : '<div class="note">Results appear here when a round reaches the debrief.</div>') + '</div>';
   h += '<div class="card"><h3>Practice settings</h3><label class="row">Mission length <select id="fLen">' + opt([[240, '4 min'], [360, '6 min'], [480, '8 min']], f.ov.length) + '</select></label><div class="note">Keep 6 min for the real class so every group plays the same world.</div></div>';
@@ -660,10 +684,15 @@ document.addEventListener('click', function (e) {
   var t = e.target.closest ? e.target.closest('button') : null; if (!t) return;
   if (t.hasAttribute('data-tab')) { UI.tab = t.getAttribute('data-tab'); UI.sideKey = ''; UI.force = true; render(); return; }
   if (t.hasAttribute('data-map')) { UI.mapMode = t.getAttribute('data-map'); render(); return; }
-  if (t.hasAttribute('data-phase')) { act('phase', { phase: t.getAttribute('data-phase') }); return; }
+  if (t.hasAttribute('data-phase')) {
+    var ph = t.getAttribute('data-phase');
+    if (ME.role === 'facilitator' && ph === 'setup' && FAC.phase !== 'setup' && !(UI.setupArmed && Date.now() - UI.setupArmed < 10000) && FAC.groups.some(function (g) { return g.live; })) { UI.setupArmed = Date.now(); t.textContent = 'Setup clears missions: click again'; msg('Download everything first: Setup clears each group\'s mission and operator report.', true); return; }
+    UI.setupArmed = 0; act('phase', { phase: ph }); return;
+  }
   if (t.hasAttribute('data-speed')) { act('speed', { value: +t.getAttribute('data-speed') }); return; }
   var d = t.getAttribute('data-do'), part = t.getAttribute('data-part');
   if (d === 'run') act('run', { value: !FAC.running });
+  if (d === 'dlAllJson' || d === 'dlAllCsv') { facExport(d); return; }
   if (d === 'rmGroup') { if (t.dataset.armed) act('removeGroup', { name: t.getAttribute('data-name') }); else { t.dataset.armed = 1; t.textContent = 'Sure?'; } }
   if (d === 'ready') act('ready', { value: !ST.ready });
   if (d === 'undo' || d === 'clear') { var cfg = clone(ST.cfg); if (d === 'undo') cfg[part].path.pop(); else cfg[part].path = []; cfg[part].route = 'custom'; ST.cfg = cfg; sendCfg(part, cfg[part]); UI.sideKey = ''; UI.force = true; render(); }
