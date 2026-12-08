@@ -297,7 +297,7 @@ function drawTruth(v) {
   C.WORLD.errors.forEach(function (e) { ctx.strokeStyle = '#B3261E'; ctx.lineWidth = 3; ctx.setLineDash([6, 4]); ctx.strokeRect(e.x * PX - 4, e.y * PX - 4, e.w * PX + 8, e.h * PX + 8); ctx.setLineDash([]); ctx.fillStyle = '#B3261E'; ctx.font = 'bold 12px Arial'; ctx.fillText(e.label, e.x * PX, (e.y + e.h) * PX + 16); });
   var found = v.found || [], now = v.sim ? v.sim.t : 0;
   ctx.save(); ctx.lineCap = 'round'; ctx.setLineDash([2, 5]);
-  v.truth.forEach(function (c) { var def = C.CONTACTS.filter(function (d) { return d.id === c.id; })[0]; if (!def || !def.speed) return; var pts = []; for (var t = Math.max(0, now - 60); t <= now; t += 1) { var p = C.contactPos(def, t); pts.push([p.x, p.y]); } drawTrail(pts, c.real ? '#B3261E' : '#D99216', 3); });
+  v.truth.forEach(function (c) { var def = c.path ? c : C.CONTACTS.filter(function (d) { return d.id === c.id; })[0]; if (!def || !def.speed) return; var pts = []; for (var t = Math.max(0, now - 60); t <= now; t += 1) { var p = C.contactPos(def, t); pts.push([p.x, p.y]); } drawTrail(pts, c.real ? '#B3261E' : '#D99216', 3); });
   ctx.restore();
   v.truth.forEach(function (c) {
     var f = found.indexOf(c.id) >= 0;

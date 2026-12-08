@@ -118,6 +118,61 @@ function contactPos(c, t) {
   for (var j = 0; j < segs.length; j++) { if (d <= segs[j] || j === segs.length - 1) { var f = segs[j] ? d / segs[j] : 0; return { x: c.path[j][0] + (c.path[j + 1][0] - c.path[j][0]) * f + 0.5, y: c.path[j][1] + (c.path[j + 1][1] - c.path[j][1]) * f + 0.5, moving: true }; } d -= segs[j]; }
   return { x: c.path[0][0] + 0.5, y: c.path[0][1] + 0.5, moving: true };
 }
+/* Where the contacts are: the same ten stories every round, new places from the round's seed
+   (so all groups in a round share one layout, and a debrief does not give away the next round). */
+function contactsFor(seed) {
+  var r = rngFor(seed, 'layout'), g = WORLD.truth, best = null, bestScore = -1;
+  function at(x, y) { return inb(x, y) ? g[idx(x, y)] : -1; }
+  function ri(a, b) { return a + Math.floor(r() * (b - a + 1)); }
+  function pick(list) { return list.length ? list[Math.floor(r() * list.length)] : null; }
+  function cells(pred) { var o = []; for (var y = 0; y < H; y++) for (var x = 0; x < W; x++) if (pred(x, y, at(x, y))) o.push([x, y]); return o; }
+  function farBase(x, y) { return Math.hypot(x + 0.5 - BASE[0], y + 0.5 - BASE[1]) >= 6; }
+  function walk(x, y) { var v = at(x, y); return v === T.OPEN || v === T.TREES || v === T.ROAD; }
+  function nearBuild(x, y) { return [[1, 0], [-1, 0], [0, 1], [0, -1]].some(function (d) { return at(x + d[0], y + d[1]) === T.BUILD; }); }
+  var OPEN = cells(function (x, y, v) { return v === T.OPEN && farBase(x, y); });
+  var PARK = cells(function (x, y, v) { return (v === T.OPEN || v === T.ROAD) && nearBuild(x, y) && farBase(x, y) && !(x >= 8 && x <= 15 && y >= 26 && y <= 32); });
+  var ROOF = cells(function (x, y, v) { return v === T.BUILD && !(x >= 10 && x <= 13 && y >= 28 && y <= 30); });
+  var RIDGE_S = cells(function (x, y, v) { return y >= 25 && y <= 27 && x >= 35 && x <= 58 && v === T.OPEN; });
+  var DEMO = cells(function (x, y) { return x >= 36 && x <= 39 && y >= 14 && y <= 16; });
+  var UNMAP = cells(function (x, y, v) { return v === T.OPEN && x >= 9 && x <= 14 && y >= 27 && y <= 31; });
+  var MARSH = cells(function (x, y, v) { return v === T.MARSH; });
+  function walker(len) {           // straight walk on open ground, trees or road
+    for (var k = 0; k < 200; k++) {
+      var s = pick(OPEN), d = r() < 0.5 ? [1, 0] : [0, 1], ok = true, e = [s[0] + d[0] * len, s[1] + d[1] * len];
+      for (var i = 0; i <= len && ok; i++) ok = walk(s[0] + d[0] * i, s[1] + d[1] * i);
+      if (ok) return [s, e];
+    }
+    return [[16, 2], [16, 15]];
+  }
+  function roadDrive() {           // a stretch of road that avoids the base crossing and the flooded section
+    var o = ri(0, 2), row = ri(18, 19), col = ri(29, 30);
+    if (o === 0) { var a = ri(0, 5); return [[a, row], [Math.min(26, a + ri(18, 24)), row]]; }
+    if (o === 1) { var b = ri(54, 59); return [[b, row], [Math.max(33, b - ri(18, 24)), row]]; }
+    return [[col, ri(0, 2)], [col, 15]];
+  }
+  function marshWalk() { var a = pick(MARSH), b; for (var k = 0; k < 50; k++) { b = pick(MARSH); if (Math.hypot(a[0] - b[0], a[1] - b[1]) >= 7) break; } return [a, b]; }
+  for (var attempt = 0; attempt < 30; attempt++) {
+    var R2 = walker(ri(9, 13)), R3 = roadDrive(), F2 = marshWalk();
+    var L = [
+      { id: 'R1', real: true, kind: 'vehicle', label: 'Parked vehicle by a building, engine on and off', path: [pick(PARK)], speed: 0, engine: 'cycle' },
+      { id: 'R2', real: true, kind: 'person', label: 'Two people walking', path: R2, speed: 0.25 },
+      { id: 'R3', real: true, kind: 'vehicle', label: 'Vehicle driving on the road', path: R3, speed: 0.5, engine: 'on' },
+      { id: 'R4', real: true, kind: 'person', label: 'Person hidden behind the ridge', path: [pick(RIDGE_S)], speed: 0 },
+      { id: 'R5', real: true, kind: 'person', label: 'Person in the demolished block', path: [pick(DEMO)], speed: 0 },
+      { id: 'R6', real: true, kind: 'vehicle', label: 'Vehicle by the unmapped structure', path: [pick(UNMAP)], speed: 0, engine: 'off' },
+      { id: 'F1', real: false, kind: 'heat', label: 'Hot roof vent (false)', path: [pick(ROOF)], speed: 0 },
+      { id: 'F2', real: false, kind: 'animal', label: 'Animal in the marsh (false)', path: F2, speed: 0.2 },
+      { id: 'F3', real: false, kind: 'debris', label: 'Debris pile (false)', path: [pick(OPEN)], speed: 0 },
+      { id: 'F4', real: false, kind: 'metal', label: 'Metal shed roof (false)', path: [pick(OPEN)], speed: 0 }];
+    // spread: closest pair of contacts (start points), and real contacts in at least three zones
+    var minD = 1e9, zones = {};
+    for (var i = 0; i < L.length; i++) { if (L[i].real) zones[zoneOf(L[i].path[0][0], L[i].path[0][1])] = 1; for (var j = i + 1; j < L.length; j++) minD = Math.min(minD, Math.hypot(L[i].path[0][0] - L[j].path[0][0], L[i].path[0][1] - L[j].path[0][1])); }
+    var sc = Math.min(minD, 6) + (Object.keys(zones).length >= 3 ? 10 : 0);
+    if (sc > bestScore) { best = L; bestScore = sc; }
+    if (sc >= 16) break;
+  }
+  return best;
+}
 function engineOn(c, t) { return c.engine === 'on' || (c.engine === 'cycle' && Math.floor(t / 60) % 2 === 0); }
 
 /* line of sight on the true map; returns factor 0..1 */
@@ -326,7 +381,7 @@ function createSim(cfg, spec) {
   var S = { cfg: JSON.parse(JSON.stringify(cfg)), spec: spec, t: 0, done: false, weather: spec.weather,
     observed: new Uint8Array(W * H), lastSeen: new Float32Array(W * H).fill(-1e9), watchSum: 0, watchN: 0, returned: new Uint8Array(W * H), obsBy: {}, reports: [], pending: [], outbox: [], events: [],
     counters: { belowTh: 0, dropped: 0, dedup: 0, detections: 0 }, commsDown: false, commsUntil: 0, nextId: 1, maxQueue: 0,
-    injectIdx: 0, contactRng: rngFor(spec.seed, 'contacts'), assets: {} };
+    injectIdx: 0, contactRng: rngFor(spec.seed, 'contacts'), contacts: contactsFor(spec.seed), assets: {} };
   var cmd = S.cfg.command;
   ['drone', 'ground', 'mast'].forEach(function (k) {
     var a = S.cfg[k], st = { kind: k, name: ASSETS[k].name, alive: true, landed: false, primaryFailed: false, gpsLost: false, halted: false,
@@ -417,7 +472,7 @@ function sense(S, st) {
       S.lastSeen[i] = S.t; S.observed[i] = 1; S.obsBy[st.kind][i] = 1; var v = WORLD.truth[i]; if (v === T.BUILD || v === T.TREES) S.returned[i] = 1;
     }
   }
-  CONTACTS.forEach(function (c) {
+  S.contacts.forEach(function (c) {
     var p = contactPos(c, S.t), d = Math.hypot(p.x - st.x, p.y - st.y); if (d > R || d < rBlind) { r(); r(); return; }
     var f = SN.los ? losFactor(st.x, st.y, p.x, p.y, obs) : soundFactor(st.x, st.y, p.x, p.y);
     var base;
@@ -567,7 +622,7 @@ function logHash(S) { return hashStr(JSON.stringify(S.reports.map(function (r) {
 
 root.SimCore = { DRONE_ALT: DRONE_ALT, DET: DET, CLUT: CLUT, BASE: BASE, RECHARGE: RECHARGE, groundEndurance: groundEndurance, zonesCovered: zonesCovered, W: W, H: H, CELL_M: CELL_M, T: T, WORLD: WORLD, ZONES: ZONES, CONTACTS: CONTACTS, SENSORS: SENSORS, WEATHER: WEATHER, ASSETS: ASSETS, PRESETS: PRESETS,
   REVISIT: REVISIT, PAYLOAD: PAYLOAD, idx: idx, inb: inb, zoneOf: zoneOf, square: square, rating: rating, payloadOf: payloadOf, droneEndurance: droneEndurance,
-  contactPos: contactPos, ROUTES: ROUTES, routeTemplate: routeTemplate, groundRoute: groundRoute, setThreshold: setThreshold, GSPEED: GSPEED, GDRAIN: GDRAIN, homeTime: homeTime, bfsRoad: bfsRoad, pathLength: pathLength, defaultPath: defaultPath, defaultConfig: defaultConfig,
+  contactPos: contactPos, contactsFor: contactsFor, ROUTES: ROUTES, routeTemplate: routeTemplate, groundRoute: groundRoute, setThreshold: setThreshold, GSPEED: GSPEED, GDRAIN: GDRAIN, homeTime: homeTime, bfsRoad: bfsRoad, pathLength: pathLength, defaultPath: defaultPath, defaultConfig: defaultConfig,
   applyPreset: applyPreset, roundSpec: roundSpec, validate: validate, createSim: createSim, step: step, decide: decide, assess: assess, cqueue: cqueue, retask: retask, recheck: recheck, busyReason: busyReason, queue: queue, score: score,
   runHeadless: runHeadless, logHash: logHash, hashStr: hashStr };
 if (typeof module !== 'undefined' && module.exports) module.exports = root.SimCore;

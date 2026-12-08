@@ -77,7 +77,7 @@ function pubReport(r, truth) {
   return o;
 }
 function mapString(S) { let s = ''; for (let i = 0; i < C.W * C.H; i++) s += S.observed[i] ? (S.returned[i] ? '2' : '1') : '0'; return s; }
-function truthList(S) { return C.CONTACTS.map(c => { const p = C.contactPos(c, S.t); return { id: c.id, real: c.real, label: c.label, x: p.x, y: p.y }; }); }
+function truthList(S) { return (S.contacts || C.CONTACTS).map(c => { const p = C.contactPos(c, S.t); return { id: c.id, real: c.real, label: c.label, x: p.x, y: p.y, path: c.path, speed: c.speed }; }); }
 function groupView(cl, g, role, full, withTruth) {
   const S = g.sim, v = { phase: cl.phase, round: cl.round, lockR1: !!cl.lockR1, running: cl.running, speed: cl.speed, spec: spec(cl), cfg: g.cfg, ready: g.ready,
     texts: g.texts, corrections: g.corrections, workload: g.workload, active: ROLES.filter(r => active(g, r)), myAssets: opAssets(g, role) };
